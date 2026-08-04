@@ -26,14 +26,9 @@ def main() -> None:
 
     repo.save(request)
 
-    repo.update_status(
-        "ABC123",
-        DownloadStatus.COMPLETED,
-    )
+    requests = repo.list_all()
 
-    loaded = repo.get_by_id("ABC123")
-
-    print(loaded.status.value)
+    print(len(requests))
 
     db.disconnect()
 

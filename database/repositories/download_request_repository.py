@@ -23,6 +23,7 @@ class DownloadRequestRepository:
         self._database = database
 
     def save(self, request: DownloadRequest) -> None:
+
         sql = """
         INSERT INTO download_requests
         (
@@ -49,7 +50,10 @@ class DownloadRequestRepository:
         self._database.connection.commit()
         cursor.close()
 
-    def get_by_id(self, request_id: str) -> DownloadRequest | None:
+    def get_by_id(
+        self,
+        request_id: str,
+    ) -> DownloadRequest | None:
 
         sql = """
         SELECT
@@ -62,8 +66,11 @@ class DownloadRequestRepository:
         """
 
         cursor = self._database.connection.cursor()
+
         cursor.execute(sql, (request_id,))
+
         row = cursor.fetchone()
+
         cursor.close()
 
         if row is None:
@@ -99,4 +106,35 @@ class DownloadRequestRepository:
         )
 
         self._database.connection.commit()
+
         cursor.close()
+
+    def list_all(self) -> list[DownloadRequest]:
+
+        sql = """
+        SELECT
+            request_id,
+            request_type,
+            status,
+            created_at
+        FROM download_requests
+        ORDER BY created_at
+        """
+
+        cursor = self._database.connection.cursor()
+
+        cursor.execute(sql)
+
+        rows = cursor.fetchall()
+
+        cursor.close()
+
+        return [
+            DownloadRequest(
+                request_id=row["request_id"],
+                request_type=RequestType(row["request_type"]),
+                status=DownloadStatus(row["status"]),
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
