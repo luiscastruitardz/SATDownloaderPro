@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import sqlite3
 
+from database.exceptions import (
+    DatabaseConnectionError,
+    DatabaseExecutionError,
+)
 from database.schema import DatabaseSchema
 from shared.constants import Constants
 from shared.paths import Paths
@@ -25,29 +29,45 @@ class DatabaseManager:
     @property
     def connection(self) -> sqlite3.Connection:
         if self._connection is None:
-            raise RuntimeError("La base de datos no está abierta.")
+            raise DatabaseConnectionError(
+                "La base de datos no está abierta."
+            )
         return self._connection
 
     def connect(self) -> None:
-        Paths.create_directories()
+        """Abre la conexión con SQLite."""
 
-        self._connection = sqlite3.connect(
-            Paths.DATABASE_FILE,
-            timeout=Constants.SQLITE_TIMEOUT,
-        )
+        try:
+            Paths.create_directories()
 
-        self.connection.row_factory = sqlite3.Row
+            self._connection = sqlite3.connect(
+                Paths.DATABASE_FILE,
+                timeout=Constants.SQLITE_TIMEOUT,
+            )
+
+            self.connection.row_factory = sqlite3.Row
+
+        except sqlite3.Error as exc:
+            raise DatabaseConnectionError(str(exc)) from exc
 
     def disconnect(self) -> None:
+        """Cierra la conexión."""
+
         if self._connection is not None:
             self._connection.close()
             self._connection = None
 
     def initialize(self) -> None:
-        cursor = self.connection.cursor()
+        """Crea el esquema inicial."""
 
-        for sql in DatabaseSchema.TABLES:
-            cursor.execute(sql)
+        try:
+            cursor = self.connection.cursor()
 
-        self.connection.commit()
-        cursor.close()
+            for sql in DatabaseSchema.TABLES:
+                cursor.execute(sql)
+
+            self.connection.commit()
+            cursor.close()
+
+        except sqlite3.Error as exc:
+            raise DatabaseExecutionError(str(exc)) from exc
