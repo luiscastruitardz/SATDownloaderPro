@@ -20,22 +20,19 @@ class DownloadRequestRepository:
         self._database = database
 
     def save(self, request: DownloadRequest) -> None:
-        """
-        Guarda una solicitud de descarga.
-        """
+        """Guarda una solicitud de descarga."""
 
         sql = """
-        INSERT INTO system_info
+        INSERT INTO download_requests
         (
-            id,
-            database_version,
+            request_id,
+            request_type,
+            status,
             created_at
         )
         VALUES
         (
-            1,
-            1,
-            ?
+            ?, ?, ?, ?
         )
         """
 
@@ -44,6 +41,9 @@ class DownloadRequestRepository:
         cursor.execute(
             sql,
             (
+                request.request_id,
+                request.request_type.value,
+                request.status.value,
                 request.created_at.isoformat(),
             ),
         )
