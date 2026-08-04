@@ -23,8 +23,6 @@ class DownloadRequestRepository:
         self._database = database
 
     def save(self, request: DownloadRequest) -> None:
-        """Guarda una solicitud."""
-
         sql = """
         INSERT INTO download_requests
         (
@@ -33,10 +31,7 @@ class DownloadRequestRepository:
             status,
             created_at
         )
-        VALUES
-        (
-            ?, ?, ?, ?
-        )
+        VALUES (?, ?, ?, ?)
         """
 
         cursor = self._database.connection.cursor()
@@ -52,11 +47,9 @@ class DownloadRequestRepository:
         )
 
         self._database.connection.commit()
-
         cursor.close()
 
     def get_by_id(self, request_id: str) -> DownloadRequest | None:
-        """Obtiene una solicitud por su ID."""
 
         sql = """
         SELECT
@@ -69,11 +62,8 @@ class DownloadRequestRepository:
         """
 
         cursor = self._database.connection.cursor()
-
         cursor.execute(sql, (request_id,))
-
         row = cursor.fetchone()
-
         cursor.close()
 
         if row is None:
@@ -85,3 +75,28 @@ class DownloadRequestRepository:
             status=DownloadStatus(row["status"]),
             created_at=datetime.fromisoformat(row["created_at"]),
         )
+
+    def update_status(
+        self,
+        request_id: str,
+        status: DownloadStatus,
+    ) -> None:
+
+        sql = """
+        UPDATE download_requests
+        SET status = ?
+        WHERE request_id = ?
+        """
+
+        cursor = self._database.connection.cursor()
+
+        cursor.execute(
+            sql,
+            (
+                status.value,
+                request_id,
+            ),
+        )
+
+        self._database.connection.commit()
+        cursor.close()

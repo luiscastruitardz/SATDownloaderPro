@@ -13,7 +13,6 @@ def main() -> None:
     db = DatabaseManager()
 
     db.connect()
-
     db.initialize()
 
     repo = DownloadRequestRepository(db)
@@ -27,9 +26,14 @@ def main() -> None:
 
     repo.save(request)
 
+    repo.update_status(
+        "ABC123",
+        DownloadStatus.COMPLETED,
+    )
+
     loaded = repo.get_by_id("ABC123")
 
-    print(loaded.request_id)
+    print(loaded.status.value)
 
     db.disconnect()
 
