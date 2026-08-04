@@ -10,6 +10,9 @@ Autor      : Luis Castruita
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+
+from shared.paths import Paths
 
 
 @dataclass(slots=True)
@@ -18,7 +21,7 @@ class DownloadResult:
 
     package_id: str
     downloaded: bool
-    file_name: str
+    file_path: Path
 
 
 class DownloadManager:
@@ -29,8 +32,15 @@ class DownloadManager:
         package_id: str,
     ) -> DownloadResult:
 
+        file_path = (
+            Paths.DOWNLOADS
+            / f"{package_id}.zip"
+        )
+
+        file_path.touch(exist_ok=True)
+
         return DownloadResult(
             package_id=package_id,
             downloaded=True,
-            file_name=f"{package_id}.zip",
+            file_path=file_path,
         )
