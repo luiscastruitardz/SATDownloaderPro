@@ -18,3 +18,36 @@ class DownloadRequestRepository:
 
     def __init__(self, database: DatabaseManager) -> None:
         self._database = database
+
+    def save(self, request: DownloadRequest) -> None:
+        """
+        Guarda una solicitud de descarga.
+        """
+
+        sql = """
+        INSERT INTO system_info
+        (
+            id,
+            database_version,
+            created_at
+        )
+        VALUES
+        (
+            1,
+            1,
+            ?
+        )
+        """
+
+        cursor = self._database.connection.cursor()
+
+        cursor.execute(
+            sql,
+            (
+                request.created_at.isoformat(),
+            ),
+        )
+
+        self._database.connection.commit()
+
+        cursor.close()

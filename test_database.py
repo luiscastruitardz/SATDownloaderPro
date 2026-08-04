@@ -1,27 +1,35 @@
+from datetime import datetime
+
 from database.database import DatabaseManager
-from database.exceptions import DatabaseConnectionError
+from database.repositories.download_request_repository import (
+    DownloadRequestRepository,
+)
+from models.entities import DownloadRequest
+from models.enums import DownloadStatus, RequestType
 
 
 def main() -> None:
+
     db = DatabaseManager()
 
-    try:
-        # Debe lanzar una excepción porque aún no hay conexión
-        try:
-            db.connection
-        except DatabaseConnectionError:
-            print("✓ Excepción de conexión correcta")
+    db.connect()
 
-        db.connect()
-        print("✓ Conexión correcta")
+    db.initialize()
 
-        db.initialize()
-        print("✓ Esquema inicial creado")
+    repo = DownloadRequestRepository(db)
 
-    finally:
-        db.disconnect()
+    request = DownloadRequest(
+        request_id="ABC123",
+        request_type=RequestType.XML,
+        status=DownloadStatus.PENDING,
+        created_at=datetime.now(),
+    )
 
-    print("PRUEBA FINALIZADA")
+    repo.save(request)
+
+    print("REGISTRO GUARDADO")
+
+    db.disconnect()
 
 
 if __name__ == "__main__":
