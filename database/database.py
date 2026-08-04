@@ -24,10 +24,10 @@ from typing import Optional
 
 from database.exceptions import (
     DatabaseConnectionError,
+    DatabaseExecutionError,
 )
 from shared.constants import Constants
 from shared.paths import Paths
-
 
 class DatabaseManager:
     """
@@ -119,3 +119,122 @@ class DatabaseManager:
         cursor.execute("PRAGMA synchronous = NORMAL;")
 
         cursor.close()
+
+    # =========================================================================
+    # Ejecución de consultas
+    # =========================================================================
+
+    def execute(
+        self,
+        sql: str,
+        parameters: tuple = ()
+    ) -> sqlite3.Cursor:
+        """
+        Ejecuta una sentencia SQL.
+
+        Args:
+            sql:
+                Sentencia SQL.
+
+            parameters:
+                Parámetros de la consulta.
+
+        Returns:
+            Cursor SQLite.
+        """
+
+        try:
+
+            cursor = self.connection.cursor()
+
+            cursor.execute(sql, parameters)
+
+            return cursor
+
+        except sqlite3.Error as exc:
+
+            raise DatabaseExecutionError(
+                f"Error ejecutando SQL: {exc}"
+            ) from exc
+
+    def execute_many(
+        self,
+        sql: str,
+        parameters: list[tuple]
+    ) -> None:
+        """
+        Ejecuta múltiples sentencias SQL.
+        """
+
+        try:
+
+            cursor = self.connection.cursor()
+
+            cursor.executemany(sql, parameters)
+
+            cursor.close()
+
+        except sqlite3.Error as exc:
+
+            raise DatabaseExecutionError(
+                f"Error ejecutando múltiples consultas: {exc}"
+            ) from exc
+
+    def fetch_one(
+        self,
+        sql: str,
+        parameters: tuple = ()
+    ) -> sqlite3.Row | None:
+        """
+        Devuelve un único registro.
+        """
+
+        cursor = self.execute(sql, parameters)
+
+        row = cursor.fetchone()
+
+        cursor.close()
+
+        return row
+
+    def fetch_all(
+        self,
+        sql: str,
+        parameters: tuple = ()
+    ) -> list[sqlite3.Row]:
+        """
+        Devuelve todos los registros.
+        """
+
+        cursor = self.execute(sql, parameters)
+
+        rows = cursor.fetchall()
+
+        cursor.close()
+
+        return rows        
+
+    # =========================================================================
+    # Transacciones
+    # =========================================================================
+
+    def begin_transaction(self) -> None:
+        """
+        Inicia una transacción.
+        """
+
+        self.connection.execute("BEGIN")
+
+    def commit(self) -> None:
+        """
+        Confirma la transacción.
+        """
+
+        self.connection.commit()
+
+    def rollback(self) -> None:
+        """
+        Cancela la transacción.
+        """
+
+        self.connection.rollback()    
