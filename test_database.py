@@ -27,7 +27,9 @@ def main() -> None:
 
     repo.save(request)
 
-    print("REGISTRO GUARDADO")
+    loaded = repo.get_by_id("ABC123")
+
+    print(loaded.request_id)
 
     db.disconnect()
 
