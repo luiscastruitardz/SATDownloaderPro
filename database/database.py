@@ -26,6 +26,7 @@ from database.exceptions import (
     DatabaseConnectionError,
     DatabaseExecutionError,
 )
+from database.schema import DatabaseSchema
 from shared.constants import Constants
 from shared.paths import Paths
 
@@ -237,4 +238,63 @@ class DatabaseManager:
         Cancela la transacción.
         """
 
-        self.connection.rollback()    
+        self.connection.rollback()  
+
+    # =========================================================================
+    # Inicialización
+    # =========================================================================
+
+    def initialize(self) -> None:
+        """
+        Inicializa completamente la base de datos.
+
+        Si es la primera ejecución crea todas las tablas,
+        índices y registros iniciales.
+        """
+
+        self.create_tables()
+
+        self.commit()
+
+    def create_tables(self) -> None:
+        """
+        Crea el esquema completo de la base de datos.
+        """
+
+        DatabaseSchema.create_tables(
+            self.connection
+        )
+
+        DatabaseSchema.create_indexes(
+            self.connection
+        )
+
+        DatabaseSchema.insert_initial_data(
+            self.connection
+        )
+
+    def database_exists(self) -> bool:
+        """
+        Indica si el archivo físico de la base de datos existe.
+        """
+
+        return self._database_file.exists()
+
+    def integrity_check(self) -> bool:
+        """
+        Ejecuta PRAGMA integrity_check.
+
+        Returns
+        -------
+        bool
+            True cuando SQLite reporta que la base es correcta.
+        """
+
+        row = self.fetch_one(
+            "PRAGMA integrity_check;"
+        )
+
+        if row is None:
+            return False
+
+        return row[0] == "ok"        
