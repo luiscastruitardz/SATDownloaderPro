@@ -1,11 +1,28 @@
 from database.database import DatabaseManager
+from database.exceptions import DatabaseConnectionError
 
-db = DatabaseManager()
 
-db.connect()
+def main() -> None:
+    db = DatabaseManager()
 
-db.initialize()
+    try:
+        # Debe lanzar una excepción porque aún no hay conexión
+        try:
+            db.connection
+        except DatabaseConnectionError:
+            print("✓ Excepción de conexión correcta")
 
-print("BASE DE DATOS CREADA")
+        db.connect()
+        print("✓ Conexión correcta")
 
-db.disconnect()
+        db.initialize()
+        print("✓ Esquema inicial creado")
+
+    finally:
+        db.disconnect()
+
+    print("PRUEBA FINALIZADA")
+
+
+if __name__ == "__main__":
+    main()
