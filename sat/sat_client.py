@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.6.0
+Versión    : 1.7.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -89,5 +89,27 @@ class SatClient:
         )
 
         return self.requests.parse_response(
+            response
+        )
+
+    def verify_request(
+        self,
+        request_id: str,
+    ):
+        """Consulta el estado de una solicitud SAT."""
+
+        if not self.is_authenticated():
+            raise RuntimeError(
+                "No existe un token SAT válido."
+            )
+
+        token = self.tokens.get_token().value
+
+        response = self.verify.send_request(
+            request_id=request_id,
+            token=token,
+        )
+
+        return self.verify.parse_response(
             response
         )
