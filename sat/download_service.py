@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/download_service.py
-Versión    : 1.1.0
+Versión    : 1.2.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -20,8 +20,39 @@ class SatDownloadService:
         self._client = DownloadClient()
         self._manager = DownloadManager()
 
-    def build_request(self, package_id: str) -> str:
-        return self._client.build_request(package_id)
+    def build_request(
+        self,
+        package_id: str,
+    ) -> str:
+        """Construye la solicitud SOAP de descarga."""
 
-    def download(self, package_id: str) -> DownloadResult:
-        return self._manager.download(package_id)
+        return self._client.build_request(
+            package_id
+        )
+
+    def send_request(
+        self,
+        package_id: str,
+        token: str,
+    ) -> str:
+        """Envía una solicitud de descarga al SAT."""
+
+        return self._client.send(
+            package_id=package_id,
+            token=token,
+        )
+
+    def endpoint(self) -> str:
+        """Devuelve el endpoint de descarga."""
+
+        return self._client.endpoint()
+
+    def download(
+        self,
+        package_id: str,
+    ) -> DownloadResult:
+        """Administra el resultado local de la descarga."""
+
+        return self._manager.download(
+            package_id
+        )
