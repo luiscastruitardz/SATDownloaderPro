@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/download_manager.py
-Versión    : 1.0.0
+Versión    : 1.1.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -30,14 +30,19 @@ class DownloadManager:
     def download(
         self,
         package_id: str,
+        content: bytes | None = None,
     ) -> DownloadResult:
+        """Guarda localmente el contenido del paquete."""
 
         file_path = (
             Paths.DOWNLOADS
             / f"{package_id}.zip"
         )
 
-        file_path.touch(exist_ok=True)
+        if content is None:
+            file_path.touch(exist_ok=True)
+        else:
+            file_path.write_bytes(content)
 
         return DownloadResult(
             package_id=package_id,
