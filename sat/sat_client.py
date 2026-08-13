@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.2.0
+Versión    : 1.3.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -10,6 +10,7 @@ Autor      : Luis Castruita
 from __future__ import annotations
 
 from sat.authentication_service import AuthenticationService
+from sat.authentication_transport import AuthenticationTransport
 from sat.download_service import SatDownloadService
 from sat.request_service import SatRequestService
 from sat.token_manager import TokenManager
@@ -21,6 +22,7 @@ class SatClient:
 
     def __init__(self) -> None:
         self.authentication = AuthenticationService()
+        self.authentication_transport = AuthenticationTransport()
         self.tokens = TokenManager()
         self.requests = SatRequestService()
         self.verify = SatVerifyService()
@@ -29,3 +31,7 @@ class SatClient:
     def is_authenticated(self) -> bool:
         """Indica si existe un token SAT vigente."""
         return self.tokens.is_valid()
+
+    def authentication_endpoint(self) -> str:
+        """Devuelve el endpoint de autenticación."""
+        return self.authentication_transport.endpoint()
