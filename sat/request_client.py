@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/request_client.py
-Versión    : 1.1.0
+Versión    : 1.2.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -80,6 +80,19 @@ class RequestClient:
                 f'WRAP access_token="{token}"'
             ),
         }
+
+    def send(
+        self,
+        envelope: str,
+        token: str,
+    ) -> str:
+        """Envía la solicitud SOAP al SAT."""
+
+        return self._soap.post(
+            url=self.endpoint(),
+            envelope=envelope,
+            headers=self.build_headers(token),
+        )
 
     def endpoint(self) -> str:
         """Devuelve el endpoint de SolicitaDescarga."""
