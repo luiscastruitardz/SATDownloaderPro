@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/request_service.py
-Versión    : 1.3.0
+Versión    : 1.4.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -11,14 +11,19 @@ from __future__ import annotations
 
 from sat.request_client import RequestClient
 from sat.request_manager import DownloadParameters, RequestManager
+from sat.request_response import (
+    RequestResponse,
+    RequestResponseParser,
+)
 
 
 class SatRequestService:
-    """Servicio para preparar solicitudes de descarga al SAT."""
+    """Servicio para preparar y procesar solicitudes de descarga SAT."""
 
     def __init__(self) -> None:
         self._client = RequestClient()
         self._manager = RequestManager()
+        self._parser = RequestResponseParser()
 
     def create_request(
         self,
@@ -37,6 +42,14 @@ class SatRequestService:
         validated = self.create_request(parameters)
 
         return self._client.build_request(validated)
+
+    def parse_response(
+        self,
+        xml_response: str,
+    ) -> RequestResponse:
+        """Procesa la respuesta SOAP de SolicitaDescarga."""
+
+        return self._parser.parse(xml_response)
 
     def build_headers(
         self,
