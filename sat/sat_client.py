@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.3.0
+Versión    : 1.4.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -35,3 +35,14 @@ class SatClient:
     def authentication_endpoint(self) -> str:
         """Devuelve el endpoint de autenticación."""
         return self.authentication_transport.endpoint()
+
+    def set_authentication_token(
+        self,
+        token: str,
+        lifetime_minutes: int = 5,
+    ) -> None:
+        """Guarda el token obtenido del SAT."""
+        self.tokens.set_token(
+            token,
+            lifetime_minutes,
+        )
