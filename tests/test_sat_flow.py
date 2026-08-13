@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : tests/test_sat_flow.py
-Versión    : 1.0.0
+Versión    : 1.1.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -15,8 +15,12 @@ from tempfile import TemporaryDirectory
 
 from sat.download_manager import DownloadManager
 from sat.download_response import DownloadResponseParser
+from sat.request_manager import DownloadParameters
 from sat.request_response import RequestResponseParser
+from sat.sat_client import SatClient
 from sat.verify_response import VerifyResponseParser
+from models.enums import DocumentType
+from shared.paths import Paths
 
 
 class TestRequestResponseParser(unittest.TestCase):
@@ -127,8 +131,6 @@ class TestDownloadManager(unittest.TestCase):
     """Pruebas de persistencia de paquetes."""
 
     def test_write_content(self) -> None:
-        from shared.paths import Paths
-
         with TemporaryDirectory() as temp_dir:
             original_downloads = Paths.DOWNLOADS
 
@@ -159,6 +161,195 @@ class TestDownloadManager(unittest.TestCase):
 
             finally:
                 Paths.DOWNLOADS = original_downloads
+
+
+class TestSatClientFlow(unittest.TestCase):
+    """Pruebas del flujo completo de SatClient."""
+
+    def test_request_verify_and_download(self) -> None:
+        client = SatClient()
+        client.set_authentication_token(
+            "TOKEN-TEST"
+        )
+
+        class FakeRequests:
+            def send_request(
+                self,
+                parameters: DownloadParameters,
+                token: str,
+            ) -> str:
+                self.parameters = parameters
+                self.token = token
+
+                return (
+                    "<Response>"
+                    "<CodEstatus>5000</CodEstatus>"
+                    "<Mensaje>Solicitud Aceptada</Mensaje>"
+                    "<IdSolicitud>REQ-0001</IdSolicitud>"
+                    "</Response>"
+                )
+
+            def parse_response(
+                self,
+                response: str,
+            ):
+                return RequestResponseParser().parse(
+                    response
+                )
+
+        class FakeVerify:
+            def send_request(
+                self,
+                request_id: str,
+                token: str,
+            ) -> str:
+                self.request_id = request_id
+                self.token = token
+
+                return (
+                    "<Response>"
+                    "<CodEstatus>5000</CodEstatus>"
+                    "<Mensaje>Solicitud exitosa</Mensaje>"
+                    "<EstadoSolicitud>3</EstadoSolicitud>"
+                    "<CodigoEstadoSolicitud>5000</CodigoEstadoSolicitud>"
+                    "<NumeroCFDIs>1</NumeroCFDIs>"
+                    "<IdsPaquetes>PKG-001</IdsPaquetes>"
+                    "</Response>"
+                )
+
+            def parse_response(
+                self,
+                response: str,
+            ):
+                return VerifyResponseParser().parse(
+                    response
+                )
+
+        class FakeDownloads:
+            def send_request(
+                self,
+                package_id: str,
+                token: str,
+            ) -> str:
+                self.package_id = package_id
+                self.token = token
+
+                return (
+                    "<Response>"
+                    "<CodEstatus>5000</CodEstatus>"
+                    "<Mensaje>Descarga exitosa</Mensaje>"
+                    "<Paquete>SG9sYSBTQVQ=</Paquete>"
+                    "</Response>"
+                )
+
+            def parse_response(
+                self,
+                response: str,
+                package_id: str,
+            ):
+                return DownloadResponseParser().parse(
+                    response,
+                    package_id,
+                )
+
+            def download_response(
+                self,
+                response,
+            ):
+                return DownloadManager().download(
+                    response.package_id,
+                    response.content,
+                )
+
+        requests = FakeRequests()
+        verify = FakeVerify()
+        downloads = FakeDownloads()
+
+        client.requests = requests
+        client.verify = verify
+        client.downloads = downloads
+
+        with TemporaryDirectory() as temp_dir:
+            original_downloads = Paths.DOWNLOADS
+
+            try:
+                Paths.DOWNLOADS = Path(temp_dir)
+
+                parameters = DownloadParameters(
+                    DocumentType.INGRESO,
+                    "2026-01-01",
+                    "2026-01-31",
+                    rfc_emisor="AAA010101AAA",
+                )
+
+                request = client.request_download(
+                    parameters
+                )
+
+                self.assertTrue(request.success)
+                self.assertEqual(
+                    request.request_id,
+                    "REQ-0001",
+                )
+                self.assertEqual(
+                    requests.token,
+                    "TOKEN-TEST",
+                )
+
+                verification = client.verify_request(
+                    request.request_id
+                )
+
+                self.assertTrue(
+                    verification.success
+                )
+                self.assertEqual(
+                    verification.request_status,
+                    "3",
+                )
+                self.assertEqual(
+                    verification.packages,
+                    ("PKG-001",),
+                )
+                self.assertEqual(
+                    verify.request_id,
+                    "REQ-0001",
+                )
+                self.assertEqual(
+                    verify.token,
+                    "TOKEN-TEST",
+                )
+
+                download = client.download_package(
+                    verification.packages[0]
+                )
+
+                self.assertEqual(
+                    download.package_id,
+                    "PKG-001",
+                )
+                self.assertTrue(
+                    download.downloaded
+                )
+                self.assertTrue(
+                    download.file_path.exists()
+                )
+                self.assertEqual(
+                    download.file_path.read_bytes(),
+                    b"Hola SAT",
+                )
+                self.assertEqual(
+                    downloads.package_id,
+                    "PKG-001",
+                )
+                self.assertEqual(
+                    downloads.token,
+                    "TOKEN-TEST",
+                )
+
+            finally:
+                Paths.DOWNLOADS = original_downloads
+
 
 if __name__ == "__main__":
     unittest.main()
