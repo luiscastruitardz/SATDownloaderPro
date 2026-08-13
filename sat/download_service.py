@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/download_service.py
-Versión    : 1.3.0
+Versión    : 1.4.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -59,6 +59,27 @@ class SatDownloadService:
             package_id,
         )
 
+    def download_response(
+        self,
+        response: DownloadResponse,
+    ) -> DownloadResult:
+        """Guarda localmente una respuesta de descarga exitosa."""
+
+        if not response.success:
+            raise RuntimeError(
+                "No se puede guardar una descarga no exitosa."
+            )
+
+        if not response.content:
+            raise RuntimeError(
+                "La respuesta de descarga no contiene contenido."
+            )
+
+        return self._manager.download(
+            package_id=response.package_id,
+            content=response.content,
+        )
+
     def endpoint(self) -> str:
         """Devuelve el endpoint de descarga."""
 
@@ -68,7 +89,7 @@ class SatDownloadService:
         self,
         package_id: str,
     ) -> DownloadResult:
-        """Administra el resultado local de la descarga."""
+        """Administra una descarga local sin contenido SAT."""
 
         return self._manager.download(
             package_id
