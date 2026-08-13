@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.7.0
+Versión    : 1.8.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from sat.authentication_service import AuthenticationService
 from sat.authentication_transport import AuthenticationTransport
+from sat.download_response import DownloadResponse
 from sat.download_service import SatDownloadService
 from sat.request_manager import DownloadParameters
 from sat.request_service import SatRequestService
@@ -112,4 +113,27 @@ class SatClient:
 
         return self.verify.parse_response(
             response
+        )
+
+    def download_package(
+        self,
+        package_id: str,
+    ) -> DownloadResponse:
+        """Descarga un paquete SAT y procesa su respuesta."""
+
+        if not self.is_authenticated():
+            raise RuntimeError(
+                "No existe un token SAT válido."
+            )
+
+        token = self.tokens.get_token().value
+
+        response = self.downloads.send_request(
+            package_id=package_id,
+            token=token,
+        )
+
+        return self.downloads.parse_response(
+            response,
+            package_id,
         )
