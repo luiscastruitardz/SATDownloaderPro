@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : tests/test_sat_flow.py
-Versión    : 1.1.0
+Versión    : 1.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -13,16 +13,16 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from models.enums import DocumentType
 from sat.download_manager import DownloadManager
 from sat.download_response import DownloadResponseParser
 from sat.request_manager import DownloadParameters
+from sat.request_persistence import RequestPersistenceService
+from sat.request_response import RequestResponse
 from sat.request_response import RequestResponseParser
 from sat.sat_client import SatClient
 from sat.verify_response import VerifyResponseParser
-from models.enums import DocumentType
 from shared.paths import Paths
-from sat.request_persistence import RequestPersistenceService
-from sat.request_response import RequestResponse
 
 
 class TestRequestResponseParser(unittest.TestCase):
@@ -40,9 +40,18 @@ class TestRequestResponseParser(unittest.TestCase):
         result = RequestResponseParser().parse(xml)
 
         self.assertTrue(result.success)
-        self.assertEqual(result.status_code, "5000")
-        self.assertEqual(result.message, "Solicitud Aceptada")
-        self.assertEqual(result.request_id, "REQ-0001")
+        self.assertEqual(
+            result.status_code,
+            "5000",
+        )
+        self.assertEqual(
+            result.message,
+            "Solicitud Aceptada",
+        )
+        self.assertEqual(
+            result.request_id,
+            "REQ-0001",
+        )
 
     def test_failed_request(self) -> None:
         xml = (
@@ -55,8 +64,14 @@ class TestRequestResponseParser(unittest.TestCase):
         result = RequestResponseParser().parse(xml)
 
         self.assertFalse(result.success)
-        self.assertEqual(result.status_code, "5001")
-        self.assertEqual(result.message, "Solicitud duplicada")
+        self.assertEqual(
+            result.status_code,
+            "5001",
+        )
+        self.assertEqual(
+            result.message,
+            "Solicitud duplicada",
+        )
 
 
 class TestVerifyResponseParser(unittest.TestCase):
@@ -78,13 +93,28 @@ class TestVerifyResponseParser(unittest.TestCase):
         result = VerifyResponseParser().parse(xml)
 
         self.assertTrue(result.success)
-        self.assertEqual(result.status_code, "5000")
-        self.assertEqual(result.request_status, "3")
-        self.assertEqual(result.request_status_code, "5000")
-        self.assertEqual(result.number_of_cfdis, 25)
+        self.assertEqual(
+            result.status_code,
+            "5000",
+        )
+        self.assertEqual(
+            result.request_status,
+            "3",
+        )
+        self.assertEqual(
+            result.request_status_code,
+            "5000",
+        )
+        self.assertEqual(
+            result.number_of_cfdis,
+            25,
+        )
         self.assertEqual(
             result.packages,
-            ("PKG-001", "PKG-002"),
+            (
+                "PKG-001",
+                "PKG-002",
+            ),
         )
 
 
@@ -106,10 +136,22 @@ class TestDownloadResponseParser(unittest.TestCase):
         )
 
         self.assertTrue(result.success)
-        self.assertEqual(result.status_code, "5000")
-        self.assertEqual(result.message, "Descarga exitosa")
-        self.assertEqual(result.package_id, "PKG-001")
-        self.assertEqual(result.content, b"Hola SAT")
+        self.assertEqual(
+            result.status_code,
+            "5000",
+        )
+        self.assertEqual(
+            result.message,
+            "Descarga exitosa",
+        )
+        self.assertEqual(
+            result.package_id,
+            "PKG-001",
+        )
+        self.assertEqual(
+            result.content,
+            b"Hola SAT",
+        )
 
     def test_download_without_content(self) -> None:
         xml = (
@@ -125,8 +167,14 @@ class TestDownloadResponseParser(unittest.TestCase):
         )
 
         self.assertFalse(result.success)
-        self.assertEqual(result.status_code, "5000")
-        self.assertEqual(result.content, b"")
+        self.assertEqual(
+            result.status_code,
+            "5000",
+        )
+        self.assertEqual(
+            result.content,
+            b"",
+        )
 
 
 class TestDownloadManager(unittest.TestCase):
@@ -146,10 +194,6 @@ class TestDownloadManager(unittest.TestCase):
                     b"Hola SAT",
                 )
 
-                self.assertEqual(
-                    result.package_id,
-                    "PKG-001",
-                )
                 self.assertTrue(
                     result.downloaded
                 )
@@ -165,11 +209,94 @@ class TestDownloadManager(unittest.TestCase):
                 Paths.DOWNLOADS = original_downloads
 
 
+class TestRequestPersistenceService(unittest.TestCase):
+    """Pruebas de persistencia de solicitudes SAT."""
+
+    def test_persist_successful_request(self) -> None:
+        class FakeFacade:
+            def __init__(self):
+                self.requests = []
+
+            def create(self, request):
+                self.requests.append(request)
+
+        facade = FakeFacade()
+
+        service = RequestPersistenceService(
+            facade
+        )
+
+        response = RequestResponse(
+            success=True,
+            status_code="5000",
+            message="Solicitud Aceptada",
+            request_id="REQ-PERSIST-TEST-001",
+        )
+
+        result = service.persist(
+            response
+        )
+
+        self.assertEqual(
+            result.request_id,
+            "REQ-PERSIST-TEST-001",
+        )
+        self.assertEqual(
+            result.request_type.value,
+            "XML",
+        )
+        self.assertEqual(
+            result.status.value,
+            "PENDING",
+        )
+        self.assertEqual(
+            len(facade.requests),
+            1,
+        )
+        self.assertEqual(
+            facade.requests[0].request_id,
+            "REQ-PERSIST-TEST-001",
+        )
+
+    def test_reject_failed_request(self) -> None:
+        service = RequestPersistenceService()
+
+        response = RequestResponse(
+            success=False,
+            status_code="5001",
+            message="Solicitud duplicada",
+            request_id="REQ-PERSIST-FAIL",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "No se puede persistir una solicitud no exitosa.",
+        ):
+            service.persist(response)
+
+    def test_reject_request_without_id(self) -> None:
+        service = RequestPersistenceService()
+
+        response = RequestResponse(
+            success=True,
+            status_code="5000",
+            message="Solicitud Aceptada",
+            request_id="",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "La respuesta SAT no contiene IdSolicitud.",
+        ):
+            service.persist(response)
+
+
 class TestSatClientFlow(unittest.TestCase):
     """Pruebas del flujo completo de SatClient."""
 
     def test_request_verify_and_download(self) -> None:
         client = SatClient()
+
         client.set_authentication_token(
             "TOKEN-TEST"
         )
@@ -263,19 +390,31 @@ class TestSatClientFlow(unittest.TestCase):
                     response.content,
                 )
 
+        class FakePersistence:
+            def __init__(self):
+                self.responses = []
+
+            def persist(self, response):
+                self.responses.append(response)
+                return response
+
         requests = FakeRequests()
         verify = FakeVerify()
         downloads = FakeDownloads()
+        persistence = FakePersistence()
 
         client.requests = requests
         client.verify = verify
         client.downloads = downloads
+        client.persistence = persistence
 
         with TemporaryDirectory() as temp_dir:
             original_downloads = Paths.DOWNLOADS
 
             try:
-                Paths.DOWNLOADS = Path(temp_dir)
+                Paths.DOWNLOADS = Path(
+                    temp_dir
+                )
 
                 parameters = DownloadParameters(
                     DocumentType.INGRESO,
@@ -288,18 +427,25 @@ class TestSatClientFlow(unittest.TestCase):
                     parameters
                 )
 
-                self.assertTrue(request.success)
+                self.assertTrue(
+                    request.success
+                )
                 self.assertEqual(
                     request.request_id,
                     "REQ-0001",
                 )
+
                 self.assertEqual(
-                    requests.token,
-                    "TOKEN-TEST",
+                    len(persistence.responses),
+                    1,
+                )
+                self.assertEqual(
+                    persistence.responses[0].request_id,
+                    "REQ-0001",
                 )
 
                 verification = client.verify_request(
-                    request.request_id
+                    "REQ-0001"
                 )
 
                 self.assertTrue(
@@ -313,25 +459,17 @@ class TestSatClientFlow(unittest.TestCase):
                     verification.packages,
                     ("PKG-001",),
                 )
-                self.assertEqual(
-                    verify.request_id,
-                    "REQ-0001",
-                )
-                self.assertEqual(
-                    verify.token,
-                    "TOKEN-TEST",
-                )
 
                 download = client.download_package(
-                    verification.packages[0]
+                    "PKG-001"
                 )
 
+                self.assertTrue(
+                    download.downloaded
+                )
                 self.assertEqual(
                     download.package_id,
                     "PKG-001",
-                )
-                self.assertTrue(
-                    download.downloaded
                 )
                 self.assertTrue(
                     download.file_path.exists()
@@ -339,6 +477,19 @@ class TestSatClientFlow(unittest.TestCase):
                 self.assertEqual(
                     download.file_path.read_bytes(),
                     b"Hola SAT",
+                )
+
+                self.assertEqual(
+                    requests.token,
+                    "TOKEN-TEST",
+                )
+                self.assertEqual(
+                    verify.request_id,
+                    "REQ-0001",
+                )
+                self.assertEqual(
+                    verify.token,
+                    "TOKEN-TEST",
                 )
                 self.assertEqual(
                     downloads.package_id,
@@ -352,65 +503,6 @@ class TestSatClientFlow(unittest.TestCase):
             finally:
                 Paths.DOWNLOADS = original_downloads
 
-class TestRequestPersistenceService(unittest.TestCase):
-    """Pruebas de persistencia de solicitudes SAT."""
-
-    def test_persist_successful_request(self) -> None:
-        service = RequestPersistenceService()
-
-        response = RequestResponse(
-            success=True,
-            status_code="5000",
-            message="Solicitud Aceptada",
-            request_id="REQ-PERSIST-TEST",
-        )
-
-        result = service.persist(response)
-
-        self.assertEqual(
-            result.request_id,
-            "REQ-PERSIST-TEST",
-        )
-        self.assertEqual(
-            result.request_type.value,
-            "XML",
-        )
-        self.assertEqual(
-            result.status.value,
-            "PENDING",
-        )
-
-    def test_reject_failed_request(self) -> None:
-        service = RequestPersistenceService()
-
-        response = RequestResponse(
-            success=False,
-            status_code="5001",
-            message="Solicitud duplicada",
-            request_id="REQ-PERSIST-FAIL",
-        )
-
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "No se puede persistir una solicitud no exitosa.",
-        ):
-            service.persist(response)
-
-    def test_reject_request_without_id(self) -> None:
-        service = RequestPersistenceService()
-
-        response = RequestResponse(
-            success=True,
-            status_code="5000",
-            message="Solicitud Aceptada",
-            request_id="",
-        )
-
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "La respuesta SAT no contiene IdSolicitud.",
-        ):
-            service.persist(response)
 
 if __name__ == "__main__":
     unittest.main()

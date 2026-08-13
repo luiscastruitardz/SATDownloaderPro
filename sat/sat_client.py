@@ -13,6 +13,7 @@ from sat.authentication_service import AuthenticationService
 from sat.authentication_transport import AuthenticationTransport
 from sat.download_service import SatDownloadService
 from sat.request_manager import DownloadParameters
+from sat.request_persistence import RequestPersistenceService
 from sat.request_service import SatRequestService
 from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
@@ -28,6 +29,7 @@ class SatClient:
         self.sat_authentication = SatAuthentication()
         self.tokens = TokenManager()
         self.requests = SatRequestService()
+        self.persistence = RequestPersistenceService()
         self.verify = SatVerifyService()
         self.downloads = SatDownloadService()
 
@@ -88,9 +90,14 @@ class SatClient:
             token=token,
         )
 
-        return self.requests.parse_response(
+        result = self.requests.parse_response(
             response
         )
+
+        if result.success:
+            self.persistence.persist(result)
+
+        return result
 
     def verify_request(
         self,
