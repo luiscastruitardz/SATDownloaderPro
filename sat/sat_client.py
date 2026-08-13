@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.5.0
+Versión    : 1.6.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 from sat.authentication_service import AuthenticationService
 from sat.authentication_transport import AuthenticationTransport
 from sat.download_service import SatDownloadService
+from sat.request_manager import DownloadParameters
 from sat.request_service import SatRequestService
 from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
@@ -32,10 +33,12 @@ class SatClient:
 
     def is_authenticated(self) -> bool:
         """Indica si existe un token SAT vigente."""
+
         return self.tokens.is_valid()
 
     def authentication_endpoint(self) -> str:
         """Devuelve el endpoint de autenticación."""
+
         return self.authentication_transport.endpoint()
 
     def set_authentication_token(
@@ -44,6 +47,7 @@ class SatClient:
         lifetime_minutes: int = 5,
     ) -> None:
         """Guarda el token obtenido del SAT."""
+
         self.tokens.set_token(
             token,
             lifetime_minutes,
@@ -65,3 +69,25 @@ class SatClient:
             )
 
         return result
+
+    def request_download(
+        self,
+        parameters: DownloadParameters,
+    ):
+        """Envía una solicitud de descarga al SAT."""
+
+        if not self.is_authenticated():
+            raise RuntimeError(
+                "No existe un token SAT válido."
+            )
+
+        token = self.tokens.get_token().value
+
+        response = self.requests.send_request(
+            parameters=parameters,
+            token=token,
+        )
+
+        return self.requests.parse_response(
+            response
+        )
