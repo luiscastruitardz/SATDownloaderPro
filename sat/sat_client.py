@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.1.0
+Versión    : 1.2.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -25,3 +25,7 @@ class SatClient:
         self.requests = SatRequestService()
         self.verify = SatVerifyService()
         self.downloads = SatDownloadService()
+
+    def is_authenticated(self) -> bool:
+        """Indica si existe un token SAT vigente."""
+        return self.tokens.is_valid()
