@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/verify_service.py
-Versión    : 1.2.0
+Versión    : 1.3.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -10,13 +10,18 @@ Autor      : Luis Castruita
 from __future__ import annotations
 
 from sat.verify_client import VerifyClient
+from sat.verify_response import (
+    VerifyResponse,
+    VerifyResponseParser,
+)
 
 
 class SatVerifyService:
-    """Servicio para construir y enviar consultas de estado al SAT."""
+    """Servicio para construir, enviar y procesar consultas al SAT."""
 
     def __init__(self) -> None:
         self._client = VerifyClient()
+        self._parser = VerifyResponseParser()
 
     def build_request(
         self,
@@ -38,6 +43,16 @@ class SatVerifyService:
         return self._client.send(
             request_id=request_id,
             token=token,
+        )
+
+    def parse_response(
+        self,
+        xml_response: str,
+    ) -> VerifyResponse:
+        """Procesa la respuesta SOAP de verificación."""
+
+        return self._parser.parse(
+            xml_response
         )
 
     def endpoint(self) -> str:
