@@ -21,6 +21,8 @@ from sat.sat_client import SatClient
 from sat.verify_response import VerifyResponseParser
 from models.enums import DocumentType
 from shared.paths import Paths
+from sat.request_persistence import RequestPersistenceService
+from sat.request_response import RequestResponse
 
 
 class TestRequestResponseParser(unittest.TestCase):
@@ -350,6 +352,65 @@ class TestSatClientFlow(unittest.TestCase):
             finally:
                 Paths.DOWNLOADS = original_downloads
 
+class TestRequestPersistenceService(unittest.TestCase):
+    """Pruebas de persistencia de solicitudes SAT."""
+
+    def test_persist_successful_request(self) -> None:
+        service = RequestPersistenceService()
+
+        response = RequestResponse(
+            success=True,
+            status_code="5000",
+            message="Solicitud Aceptada",
+            request_id="REQ-PERSIST-TEST",
+        )
+
+        result = service.persist(response)
+
+        self.assertEqual(
+            result.request_id,
+            "REQ-PERSIST-TEST",
+        )
+        self.assertEqual(
+            result.request_type.value,
+            "XML",
+        )
+        self.assertEqual(
+            result.status.value,
+            "PENDING",
+        )
+
+    def test_reject_failed_request(self) -> None:
+        service = RequestPersistenceService()
+
+        response = RequestResponse(
+            success=False,
+            status_code="5001",
+            message="Solicitud duplicada",
+            request_id="REQ-PERSIST-FAIL",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "No se puede persistir una solicitud no exitosa.",
+        ):
+            service.persist(response)
+
+    def test_reject_request_without_id(self) -> None:
+        service = RequestPersistenceService()
+
+        response = RequestResponse(
+            success=True,
+            status_code="5000",
+            message="Solicitud Aceptada",
+            request_id="",
+        )
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "La respuesta SAT no contiene IdSolicitud.",
+        ):
+            service.persist(response)
 
 if __name__ == "__main__":
     unittest.main()
