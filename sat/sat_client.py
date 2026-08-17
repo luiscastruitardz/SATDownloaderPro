@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 1.9.0
+Versión    : 2.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -15,9 +15,11 @@ from sat.download_service import SatDownloadService
 from sat.request_manager import DownloadParameters
 from sat.request_persistence import RequestPersistenceService
 from sat.request_service import SatRequestService
+from sat.request_state import RequestStateService
 from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
 from sat.verify_service import SatVerifyService
+from models.enums import DownloadStatus
 
 
 class SatClient:
@@ -30,6 +32,7 @@ class SatClient:
         self.tokens = TokenManager()
         self.requests = SatRequestService()
         self.persistence = RequestPersistenceService()
+        self.state = RequestStateService()
         self.verify = SatVerifyService()
         self.downloads = SatDownloadService()
 
@@ -117,13 +120,25 @@ class SatClient:
             token=token,
         )
 
-        return self.verify.parse_response(
+        result = self.verify.parse_response(
             response
         )
+
+        if (
+            result.success
+            and result.request_status == "3"
+        ):
+            self.state.transition(
+                request_id,
+                DownloadStatus.READY,
+            )
+
+        return result
 
     def download_package(
         self,
         package_id: str,
+        request_id: str | None = None,
     ):
         """Descarga y persiste un paquete SAT."""
 
@@ -132,18 +147,45 @@ class SatClient:
                 "No existe un token SAT válido."
             )
 
-        token = self.tokens.get_token().value
+        if request_id:
+            self.state.transition(
+                request_id,
+                DownloadStatus.DOWNLOADING,
+            )
 
-        response = self.downloads.send_request(
-            package_id=package_id,
-            token=token,
-        )
+        try:
+            token = self.tokens.get_token().value
 
-        parsed = self.downloads.parse_response(
-            response,
-            package_id,
-        )
+            response = self.downloads.send_request(
+                package_id=package_id,
+                token=token,
+            )
 
-        return self.downloads.download_response(
-            parsed
-        )
+            parsed = self.downloads.parse_response(
+                response,
+                package_id,
+            )
+
+            result = self.downloads.download_response(
+                parsed
+            )
+
+            if request_id:
+                self.state.transition(
+                    request_id,
+                    DownloadStatus.COMPLETED,
+                )
+
+            return result
+
+        except Exception:
+            if request_id:
+                try:
+                    self.state.transition(
+                        request_id,
+                        DownloadStatus.ERROR,
+                    )
+                except Exception:
+                    pass
+
+            raise
