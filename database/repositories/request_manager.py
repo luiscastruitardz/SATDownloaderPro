@@ -10,6 +10,7 @@ Autor      : Luis Castruita
 from __future__ import annotations
 
 from models.entities import DownloadRequest
+from models.enums import DownloadStatus
 
 from .request_context import RequestContext
 
@@ -20,7 +21,10 @@ class RequestManager:
     def __init__(self) -> None:
         self.context = RequestContext()
 
-    def create(self, request: DownloadRequest) -> None:
+    def create(
+        self,
+        request: DownloadRequest,
+    ) -> None:
         self.context.database.connect()
         self.context.database.initialize()
 
@@ -29,7 +33,10 @@ class RequestManager:
         finally:
             self.context.database.disconnect()
 
-    def get(self, request_id: str) -> DownloadRequest | None:
+    def get(
+        self,
+        request_id: str,
+    ) -> DownloadRequest | None:
         self.context.database.connect()
 
         try:
@@ -42,5 +49,20 @@ class RequestManager:
 
         try:
             return self.context.service.list()
+        finally:
+            self.context.database.disconnect()
+
+    def update_status(
+        self,
+        request_id: str,
+        status: DownloadStatus,
+    ) -> None:
+        self.context.database.connect()
+
+        try:
+            self.context.service.update_status(
+                request_id,
+                status,
+            )
         finally:
             self.context.database.disconnect()
