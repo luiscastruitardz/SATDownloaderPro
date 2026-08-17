@@ -12,7 +12,9 @@ from models.enums import DownloadStatus, RequestType
 
 class TestPackagePersistence(unittest.TestCase):
 
-    def test_packages_are_persisted_and_retrieved_by_request(self) -> None:
+    def test_packages_are_persisted_and_retrieved_by_request(
+        self,
+    ) -> None:
         request_id = f"REQ-PKG-{uuid4().hex[:12]}"
 
         request = DownloadRequest(
@@ -99,6 +101,69 @@ class TestPackagePersistence(unittest.TestCase):
         self.assertEqual(
             package.status,
             DownloadStatus.DOWNLOADING,
+        )
+
+    def test_request_detail_contains_packages(
+        self,
+    ) -> None:
+        request_id = f"REQ-DETAIL-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=f"PKG-DETAIL-1-{uuid4().hex[:8]}",
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=f"PKG-DETAIL-2-{uuid4().hex[:8]}",
+                request_id=request_id,
+                status=DownloadStatus.COMPLETED,
+                created_at=datetime.now(),
+            )
+        )
+
+        detail = RequestFacade().get_detail(
+            request_id
+        )
+
+        self.assertIsNotNone(detail)
+
+        self.assertEqual(
+            detail.request.request_id,
+            request_id,
+        )
+
+        self.assertEqual(
+            detail.request.status,
+            DownloadStatus.READY,
+        )
+
+        self.assertEqual(
+            len(detail.packages),
+            2,
+        )
+
+        self.assertEqual(
+            detail.packages[0].request_id,
+            request_id,
+        )
+
+        self.assertEqual(
+            detail.packages[1].request_id,
+            request_id,
         )
 
 
