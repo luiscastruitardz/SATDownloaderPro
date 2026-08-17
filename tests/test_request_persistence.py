@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime
+from uuid import uuid4
 
 from database.repositories.request_facade import RequestFacade
 from models.entities import DownloadRequest
@@ -13,8 +14,10 @@ class TestRequestPersistence(unittest.TestCase):
     def test_status_persists_after_reopen(self):
         facade = RequestFacade()
 
+        request_id = f'REQ-DB-{uuid4().hex[:12]}'
+
         request = DownloadRequest(
-            request_id='REQ-DB-002',
+            request_id=request_id,
             request_type=RequestType.XML,
             status=DownloadStatus.PENDING,
             created_at=datetime.now(),
@@ -23,11 +26,11 @@ class TestRequestPersistence(unittest.TestCase):
         facade.create(request)
 
         facade.update_status(
-            'REQ-DB-002',
+            request_id,
             DownloadStatus.READY,
         )
 
-        result = facade.get('REQ-DB-002')
+        result = facade.get(request_id)
 
         self.assertIsNotNone(result)
         self.assertEqual(
@@ -36,11 +39,11 @@ class TestRequestPersistence(unittest.TestCase):
         )
 
         facade.update_status(
-            'REQ-DB-002',
+            request_id,
             DownloadStatus.DOWNLOADING,
         )
 
-        result = facade.get('REQ-DB-002')
+        result = facade.get(request_id)
 
         self.assertEqual(
             result.status,
@@ -48,11 +51,11 @@ class TestRequestPersistence(unittest.TestCase):
         )
 
         facade.update_status(
-            'REQ-DB-002',
+            request_id,
             DownloadStatus.COMPLETED,
         )
 
-        result = facade.get('REQ-DB-002')
+        result = facade.get(request_id)
 
         self.assertEqual(
             result.status,
