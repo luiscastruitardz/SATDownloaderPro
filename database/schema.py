@@ -1,20 +1,11 @@
-"""
-===============================================================================
-SAT Downloader Pro
-Archivo    : database/schema.py
-Versión    : 1.0.0
-Autor      : Luis Castruita
-===============================================================================
-"""
+# SAT Downloader Pro
+# database/schema.py
 
 from __future__ import annotations
 
 
 class DatabaseSchema:
-    """Esquema oficial de la base de datos."""
-
     TABLES: tuple[str, ...] = (
-
         """
         CREATE TABLE IF NOT EXISTS system_info
         (
@@ -34,4 +25,15 @@ class DatabaseSchema:
         );
         """,
 
+        """
+        CREATE TABLE IF NOT EXISTS download_packages
+        (
+            package_id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(request_id)
+                REFERENCES download_requests(request_id)
+        );
+        """,
     )

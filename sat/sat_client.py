@@ -19,6 +19,9 @@ from sat.request_state import RequestStateService
 from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
 from sat.verify_service import SatVerifyService
+
+from database.repositories.package_facade import PackageFacade
+from models.entities import DownloadPackage
 from models.enums import DownloadStatus
 
 
@@ -30,11 +33,15 @@ class SatClient:
         self.authentication_transport = AuthenticationTransport()
         self.sat_authentication = SatAuthentication()
         self.tokens = TokenManager()
+
         self.requests = SatRequestService()
         self.persistence = RequestPersistenceService()
         self.state = RequestStateService()
+
         self.verify = SatVerifyService()
         self.downloads = SatDownloadService()
+
+        self.packages = PackageFacade()
 
     def is_authenticated(self) -> bool:
         """Indica si existe un token SAT vigente."""
@@ -124,14 +131,28 @@ class SatClient:
             response
         )
 
-        if (
-            result.success
-            and result.request_status == "3"
-        ):
+        if result.success:
             self.state.transition(
                 request_id,
                 DownloadStatus.READY,
             )
+
+            for package_id in result.packages:
+                existing = self.packages.get(
+                    package_id
+                )
+
+                if existing is None:
+                    self.packages.create(
+                        DownloadPackage(
+                            package_id=package_id,
+                            request_id=request_id,
+                            status=DownloadStatus.READY,
+                            created_at=__import__(
+                                "datetime"
+                            ).datetime.now(),
+                        )
+                    )
 
         return result
 
@@ -147,15 +168,47 @@ class SatClient:
                 "No existe un token SAT válido."
             )
 
-        if request_id:
-            self.state.transition(
-                request_id,
-                DownloadStatus.DOWNLOADING,
+        package = self.packages.get(
+            package_id
+        )
+
+        if package is None:
+            if request_id is None:
+                raise RuntimeError(
+                    "El paquete SAT no existe."
+                )
+
+            self.packages.create(
+                DownloadPackage(
+                    package_id=package_id,
+                    request_id=request_id,
+                    status=DownloadStatus.READY,
+                    created_at=__import__(
+                        "datetime"
+                    ).datetime.now(),
+                )
             )
 
-        try:
-            token = self.tokens.get_token().value
+            package = self.packages.get(
+                package_id
+            )
 
+        if request_id is None:
+            request_id = package.request_id
+
+        self.state.transition(
+            request_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        self.packages.update_status(
+            package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        token = self.tokens.get_token().value
+
+        try:
             response = self.downloads.send_request(
                 package_id=package_id,
                 token=token,
@@ -170,22 +223,38 @@ class SatClient:
                 parsed
             )
 
-            if request_id:
+            if result.downloaded:
+                self.packages.update_status(
+                    package_id,
+                    DownloadStatus.COMPLETED,
+                )
+
                 self.state.transition(
                     request_id,
                     DownloadStatus.COMPLETED,
+                )
+            else:
+                self.packages.update_status(
+                    package_id,
+                    DownloadStatus.ERROR,
+                )
+
+                self.state.transition(
+                    request_id,
+                    DownloadStatus.ERROR,
                 )
 
             return result
 
         except Exception:
-            if request_id:
-                try:
-                    self.state.transition(
-                        request_id,
-                        DownloadStatus.ERROR,
-                    )
-                except Exception:
-                    pass
+            self.packages.update_status(
+                package_id,
+                DownloadStatus.ERROR,
+            )
+
+            self.state.transition(
+                request_id,
+                DownloadStatus.ERROR,
+            )
 
             raise
