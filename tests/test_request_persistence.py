@@ -14,7 +14,7 @@ class TestRequestPersistence(unittest.TestCase):
         facade = RequestFacade()
 
         request = DownloadRequest(
-            request_id='REQ-DB-001',
+            request_id='REQ-DB-002',
             request_type=RequestType.XML,
             status=DownloadStatus.PENDING,
             created_at=datetime.now(),
@@ -23,11 +23,11 @@ class TestRequestPersistence(unittest.TestCase):
         facade.create(request)
 
         facade.update_status(
-            'REQ-DB-001',
+            'REQ-DB-002',
             DownloadStatus.READY,
         )
 
-        result = facade.get('REQ-DB-001')
+        result = facade.get('REQ-DB-002')
 
         self.assertIsNotNone(result)
         self.assertEqual(
@@ -36,11 +36,11 @@ class TestRequestPersistence(unittest.TestCase):
         )
 
         facade.update_status(
-            'REQ-DB-001',
+            'REQ-DB-002',
             DownloadStatus.DOWNLOADING,
         )
 
-        result = facade.get('REQ-DB-001')
+        result = facade.get('REQ-DB-002')
 
         self.assertEqual(
             result.status,
@@ -48,11 +48,11 @@ class TestRequestPersistence(unittest.TestCase):
         )
 
         facade.update_status(
-            'REQ-DB-001',
+            'REQ-DB-002',
             DownloadStatus.COMPLETED,
         )
 
-        result = facade.get('REQ-DB-001')
+        result = facade.get('REQ-DB-002')
 
         self.assertEqual(
             result.status,
