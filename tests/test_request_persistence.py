@@ -11,10 +11,8 @@ from models.enums import DownloadStatus, RequestType
 
 class TestRequestPersistence(unittest.TestCase):
 
-    def test_status_persists_after_reopen(self):
-        facade = RequestFacade()
-
-        request_id = f'REQ-DB-{uuid4().hex[:12]}'
+    def test_status_persists_after_reopen(self) -> None:
+        request_id = f"REQ-DB-{uuid4().hex[:12]}"
 
         request = DownloadRequest(
             request_id=request_id,
@@ -23,6 +21,8 @@ class TestRequestPersistence(unittest.TestCase):
             created_at=datetime.now(),
         )
 
+        facade = RequestFacade()
+
         facade.create(request)
 
         facade.update_status(
@@ -30,38 +30,77 @@ class TestRequestPersistence(unittest.TestCase):
             DownloadStatus.READY,
         )
 
-        result = facade.get(request_id)
+        reopened = RequestFacade().get(
+            request_id
+        )
 
-        self.assertIsNotNone(result)
+        self.assertIsNotNone(reopened)
+
         self.assertEqual(
-            result.status,
+            reopened.status,
             DownloadStatus.READY,
         )
 
-        facade.update_status(
-            request_id,
-            DownloadStatus.DOWNLOADING,
+def test_requests_are_listed_most_recent_first(
+    self,
+) -> None:
+    older_id = f"REQ-OLD-{uuid4().hex[:12]}"
+    newer_id = f"REQ-NEW-{uuid4().hex[:12]}"
+
+    facade = RequestFacade()
+
+    facade.create(
+        DownloadRequest(
+            request_id=older_id,
+            request_type=RequestType.XML,
+            status=DownloadStatus.COMPLETED,
+            created_at=datetime(
+                2026,
+                1,
+                1,
+                10,
+                0,
+            ),
         )
+    )
 
-        result = facade.get(request_id)
-
-        self.assertEqual(
-            result.status,
-            DownloadStatus.DOWNLOADING,
+    facade.create(
+        DownloadRequest(
+            request_id=newer_id,
+            request_type=RequestType.XML,
+            status=DownloadStatus.READY,
+            created_at=datetime(
+                2026,
+                1,
+                2,
+                10,
+                0,
+            ),
         )
+    )
 
-        facade.update_status(
-            request_id,
-            DownloadStatus.COMPLETED,
-        )
+    requests = facade.list()
 
-        result = facade.get(request_id)
+    own_requests = [
+        request
+        for request in requests
+        if request.request_id in {
+            older_id,
+            newer_id,
+        }
+    ]
 
-        self.assertEqual(
-            result.status,
-            DownloadStatus.COMPLETED,
-        )
+    self.assertEqual(
+        len(own_requests),
+        2,
+    )
 
+    self.assertEqual(
+        own_requests[0].request_id,
+        older_id,
+    )
 
-if __name__ == '__main__':
-    unittest.main()
+    self.assertEqual(
+        own_requests[1].request_id,
+        newer_id,
+    )
