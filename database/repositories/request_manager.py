@@ -1,16 +1,9 @@
-"""
-===============================================================================
-SAT Downloader Pro
-Archivo    : database/repositories/request_manager.py
-Versión    : 1.1.0
-Autor      : Luis Castruita
-===============================================================================
-"""
-
 from __future__ import annotations
 
-from models.entities import DownloadPackage, DownloadRequest
-from models.enums import DownloadStatus
+from models.entities import (
+    DownloadRequest,
+    DownloadRequestDetail,
+)
 
 from .request_context import RequestContext
 
@@ -29,7 +22,9 @@ class RequestManager:
         self.context.database.initialize()
 
         try:
-            self.context.service.create(request)
+            self.context.service.create(
+                request
+            )
         finally:
             self.context.database.disconnect()
 
@@ -46,9 +41,7 @@ class RequestManager:
         finally:
             self.context.database.disconnect()
 
-    def list(
-        self,
-    ) -> list[DownloadRequest]:
+    def list(self) -> list[DownloadRequest]:
         self.context.database.connect()
 
         try:
@@ -59,7 +52,7 @@ class RequestManager:
     def update_status(
         self,
         request_id: str,
-        status: DownloadStatus,
+        status,
     ) -> None:
         self.context.database.connect()
 
@@ -71,9 +64,23 @@ class RequestManager:
         finally:
             self.context.database.disconnect()
 
+    def get_detail(
+        self,
+        request_id: str,
+    ) -> DownloadRequestDetail | None:
+        self.context.database.connect()
+        self.context.database.initialize()
+
+        try:
+            return self.context.service.get_detail(
+                request_id
+            )
+        finally:
+            self.context.database.disconnect()
+
     def create_package(
         self,
-        package: DownloadPackage,
+        package,
     ) -> None:
         self.context.database.connect()
         self.context.database.initialize()
@@ -88,7 +95,7 @@ class RequestManager:
     def get_package(
         self,
         package_id: str,
-    ) -> DownloadPackage | None:
+    ):
         self.context.database.connect()
 
         try:
@@ -101,7 +108,7 @@ class RequestManager:
     def list_packages(
         self,
         request_id: str,
-    ) -> list[DownloadPackage]:
+    ):
         self.context.database.connect()
 
         try:
@@ -114,7 +121,7 @@ class RequestManager:
     def update_package_status(
         self,
         package_id: str,
-        status: DownloadStatus,
+        status,
     ) -> None:
         self.context.database.connect()
 

@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : database/repositories/request_context.py
-Versión    : 1.1.0
+Versión    : 1.2.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -28,12 +28,13 @@ class RequestContext:
             self.database,
         )
 
-        self.service = RequestService(
-            self.repositories.request_repository(),
-        )
-
         self.package_service = PackageService(
             DownloadPackageRepository(
                 self.database,
             )
+        )
+
+        self.service = RequestService(
+            self.repositories.request_repository(),
+            self.package_service,
         )

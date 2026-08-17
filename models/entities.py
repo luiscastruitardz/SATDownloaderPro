@@ -1,6 +1,3 @@
-# SAT Downloader Pro
-# models/entities.py
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,3 +20,9 @@ class DownloadPackage:
     request_id: str
     status: DownloadStatus
     created_at: datetime
+
+
+@dataclass(slots=True)
+class DownloadRequestDetail:
+    request: DownloadRequest
+    packages: tuple[DownloadPackage, ...]

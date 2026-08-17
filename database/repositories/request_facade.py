@@ -1,15 +1,9 @@
-"""
-===============================================================================
-SAT Downloader Pro
-Archivo    : database/repositories/request_facade.py
-Versión    : 1.0.0
-Autor      : Luis Castruita
-===============================================================================
-"""
-
 from __future__ import annotations
 
-from models.entities import DownloadRequest
+from models.entities import (
+    DownloadRequest,
+    DownloadRequestDetail,
+)
 from models.enums import DownloadStatus
 
 from .request_session import RequestSession
@@ -45,4 +39,13 @@ class RequestFacade:
             manager.update_status(
                 request_id,
                 status,
+            )
+
+    def get_detail(
+        self,
+        request_id: str,
+    ) -> DownloadRequestDetail | None:
+        with RequestSession() as manager:
+            return manager.get_detail(
+                request_id
             )
