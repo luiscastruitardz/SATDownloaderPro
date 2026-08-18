@@ -118,7 +118,7 @@ class DownloadRequestRepository:
             status,
             created_at
         FROM download_requests
-        ORDER BY created_at
+        ORDER BY created_at DESC
         """
 
         cursor = self._database.connection.cursor()

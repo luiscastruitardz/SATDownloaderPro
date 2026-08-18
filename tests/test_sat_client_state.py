@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
-from models.enums import DownloadStatus
+from database.repositories.package_facade import PackageFacade
+from database.repositories.request_facade import RequestFacade
+from models.entities import DownloadPackage, DownloadRequest
+from models.enums import DownloadStatus, RequestType
+
 from sat.download_manager import DownloadManager
 from sat.download_response import DownloadResponseParser
 from sat.sat_client import SatClient
@@ -59,8 +65,29 @@ class TestSatClientStateFlow(unittest.TestCase):
         )
 
     def test_download_moves_request_to_downloading_and_completed(self):
+        request_id = f"REQ-STATE-{uuid4().hex[:12]}"
+        package_id = f"PKG-STATE-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
         client = SatClient()
-        client.set_authentication_token('TOKEN-TEST')
+        client.set_authentication_token("TOKEN-TEST")
 
         state = FakeState()
         client.state = state
@@ -69,11 +96,11 @@ class TestSatClientStateFlow(unittest.TestCase):
 
             def send_request(self, package_id, token):
                 return (
-                    '<Response>'
-                    '<CodEstatus>5000</CodEstatus>'
-                    '<Mensaje>Descarga exitosa</Mensaje>'
-                    '<Paquete>SG9sYSBTQVQ=</Paquete>'
-                    '</Response>'
+                    "<Response>"
+                    "<CodEstatus>5000</CodEstatus>"
+                    "<Mensaje>Descarga exitosa</Mensaje>"
+                    "<Paquete>SG9sYSBTQVQ=</Paquete>"
+                    "</Response>"
                 )
 
             def parse_response(self, response, package_id):
@@ -97,29 +124,40 @@ class TestSatClientStateFlow(unittest.TestCase):
                 Paths.DOWNLOADS = Path(temp_dir)
 
                 result = client.download_package(
-                    'PKG-001',
-                    'REQ-STATE-001',
+                    package_id,
+                    request_id,
                 )
 
-                self.assertTrue(result.downloaded)
+                self.assertTrue(
+                    result.downloaded
+                )
 
                 self.assertEqual(
                     state.transitions,
                     [
                         (
-                            'REQ-STATE-001',
+                            request_id,
                             DownloadStatus.DOWNLOADING,
                         ),
                         (
-                            'REQ-STATE-001',
+                            request_id,
                             DownloadStatus.COMPLETED,
                         ),
                     ],
                 )
 
+                package = PackageFacade().get(
+                    package_id
+                )
+
+                self.assertIsNotNone(
+                    package
+                )
+
+                self.assertEqual(
+                    package.status,
+                    DownloadStatus.COMPLETED,
+                )
+
             finally:
                 Paths.DOWNLOADS = original_downloads
-
-
-if __name__ == '__main__':
-    unittest.main()

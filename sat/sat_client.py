@@ -19,6 +19,7 @@ from sat.request_state import RequestStateService
 from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
 from sat.verify_service import SatVerifyService
+from sat.package_state import PackageStateService
 
 from database.repositories.package_facade import PackageFacade
 from models.entities import DownloadPackage
@@ -38,6 +39,7 @@ class SatClient:
         self.persistence = RequestPersistenceService()
         self.state = RequestStateService()
 
+        self.package_state = PackageStateService()
         self.verify = SatVerifyService()
         self.downloads = SatDownloadService()
 
@@ -201,7 +203,7 @@ class SatClient:
             DownloadStatus.DOWNLOADING,
         )
 
-        self.packages.update_status(
+        self.package_state.transition(
             package_id,
             DownloadStatus.DOWNLOADING,
         )
@@ -224,7 +226,7 @@ class SatClient:
             )
 
             if result.downloaded:
-                self.packages.update_status(
+                self.package_state.transition(
                     package_id,
                     DownloadStatus.COMPLETED,
                 )
@@ -234,7 +236,7 @@ class SatClient:
                     DownloadStatus.COMPLETED,
                 )
             else:
-                self.packages.update_status(
+                self.package_state.transition(
                     package_id,
                     DownloadStatus.ERROR,
                 )

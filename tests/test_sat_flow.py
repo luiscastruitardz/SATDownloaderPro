@@ -12,6 +12,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from models.enums import DocumentType
 from sat.download_manager import DownloadManager
@@ -300,6 +301,7 @@ class TestSatClientFlow(unittest.TestCase):
         client.set_authentication_token(
             "TOKEN-TEST"
         )
+        package_id = f"PKG-{uuid4().hex[:12]}"
 
         class FakeRequests:
             def send_request(
@@ -342,7 +344,7 @@ class TestSatClientFlow(unittest.TestCase):
                     "<EstadoSolicitud>3</EstadoSolicitud>"
                     "<CodigoEstadoSolicitud>5000</CodigoEstadoSolicitud>"
                     "<NumeroCFDIs>1</NumeroCFDIs>"
-                    "<IdsPaquetes>PKG-001</IdsPaquetes>"
+                    f"<IdsPaquetes>{package_id}</IdsPaquetes>"
                     "</Response>"
                 )
 
@@ -408,6 +410,19 @@ class TestSatClientFlow(unittest.TestCase):
         client.downloads = downloads
         client.persistence = persistence
 
+        class FakeState:
+            def __init__(self):
+                self.transitions = []
+
+            def transition(self, request_id, status):
+                self.transitions.append(
+                    (request_id, status)
+                )
+
+        state = FakeState()
+
+        client.state = state
+
         with TemporaryDirectory() as temp_dir:
             original_downloads = Paths.DOWNLOADS
 
@@ -457,11 +472,11 @@ class TestSatClientFlow(unittest.TestCase):
                 )
                 self.assertEqual(
                     verification.packages,
-                    ("PKG-001",),
+                    (package_id,),
                 )
 
                 download = client.download_package(
-                    "PKG-001"
+                    package_id
                 )
 
                 self.assertTrue(
@@ -469,7 +484,7 @@ class TestSatClientFlow(unittest.TestCase):
                 )
                 self.assertEqual(
                     download.package_id,
-                    "PKG-001",
+                    package_id,
                 )
                 self.assertTrue(
                     download.file_path.exists()
@@ -493,7 +508,7 @@ class TestSatClientFlow(unittest.TestCase):
                 )
                 self.assertEqual(
                     downloads.package_id,
-                    "PKG-001",
+                    package_id,
                 )
                 self.assertEqual(
                     downloads.token,

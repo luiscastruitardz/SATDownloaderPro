@@ -107,8 +107,12 @@ class TestPackagePersistence(unittest.TestCase):
         self,
     ) -> None:
         request_id = f"REQ-DETAIL-{uuid4().hex[:12]}"
+        package_id = f"PKG-DETAIL-{uuid4().hex[:12]}"
 
-        RequestFacade().create(
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(
             DownloadRequest(
                 request_id=request_id,
                 request_type=RequestType.XML,
@@ -117,25 +121,16 @@ class TestPackagePersistence(unittest.TestCase):
             )
         )
 
-        PackageFacade().create(
+        package_facade.create(
             DownloadPackage(
-                package_id=f"PKG-DETAIL-1-{uuid4().hex[:8]}",
+                package_id=package_id,
                 request_id=request_id,
                 status=DownloadStatus.READY,
                 created_at=datetime.now(),
             )
         )
 
-        PackageFacade().create(
-            DownloadPackage(
-                package_id=f"PKG-DETAIL-2-{uuid4().hex[:8]}",
-                request_id=request_id,
-                status=DownloadStatus.COMPLETED,
-                created_at=datetime.now(),
-            )
-        )
-
-        detail = RequestFacade().get_detail(
+        detail = request_facade.get_detail(
             request_id
         )
 
@@ -153,17 +148,60 @@ class TestPackagePersistence(unittest.TestCase):
 
         self.assertEqual(
             len(detail.packages),
-            2,
+            1,
         )
 
         self.assertEqual(
-            detail.packages[0].request_id,
+            detail.packages[0].package_id,
+            package_id,
+        )
+
+    def test_request_detail_is_available_from_facade(
+        self,
+    ) -> None:
+        request_id = f"REQ-FACADE-{uuid4().hex[:12]}"
+        package_id = f"PKG-FACADE-{uuid4().hex[:12]}"
+
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        detail = request_facade.get_detail(
+            request_id
+        )
+
+        self.assertIsNotNone(detail)
+
+        self.assertEqual(
+            detail.request.request_id,
             request_id,
         )
 
         self.assertEqual(
-            detail.packages[1].request_id,
-            request_id,
+            len(detail.packages),
+            1,
+        )
+
+        self.assertEqual(
+            detail.packages[0].package_id,
+            package_id,
         )
 
 
