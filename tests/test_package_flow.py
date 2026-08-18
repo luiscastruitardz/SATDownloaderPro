@@ -1,4 +1,4 @@
-"""
+﻿"""
 ===============================================================================
 SAT Downloader Pro
 Archivo    : tests/test_package_flow.py
@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from models.entities import DownloadPackage, DownloadRequest
 from models.enums import DownloadStatus, RequestType
+from sat.package_state import PackageStateService
 from sat.request_state import RequestStateService
 from database.repositories.package_facade import PackageFacade
 from database.repositories.request_facade import RequestFacade
@@ -122,6 +123,124 @@ class TestPackageFlow(unittest.TestCase):
             DownloadStatus.COMPLETED,
         )
 
+    def test_request_is_completed_only_when_all_packages_are_completed(
+        self,
+    ) -> None:
+        request_id = f"REQ-ALL-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade = PackageFacade()
+
+        package1 = DownloadPackage(
+            package_id=f"PKG-ALL-1-{uuid4().hex[:8]}",
+            request_id=request_id,
+            status=DownloadStatus.READY,
+            created_at=datetime.now(),
+        )
+
+        package2 = DownloadPackage(
+            package_id=f"PKG-ALL-2-{uuid4().hex[:8]}",
+            request_id=request_id,
+            status=DownloadStatus.READY,
+            created_at=datetime.now(),
+        )
+
+        package_facade.create(package1)
+        package_facade.create(package2)
+
+        package_facade.update_status(
+            package1.package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        package_facade.update_status(
+            package1.package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        request = RequestFacade().get(
+            request_id
+        )
+
+        self.assertIsNotNone(request)
+
+        self.assertNotEqual(
+            request.status,
+            DownloadStatus.COMPLETED,
+        )
+    def test_request_is_completed_when_all_packages_are_completed(
+        self,
+    ) -> None:
+        request_id = f"REQ-DONE-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade = PackageFacade()
+
+        package1 = DownloadPackage(
+            package_id=f"PKG-DONE-1-{uuid4().hex[:8]}",
+            request_id=request_id,
+            status=DownloadStatus.READY,
+            created_at=datetime.now(),
+        )
+
+        package2 = DownloadPackage(
+            package_id=f"PKG-DONE-2-{uuid4().hex[:8]}",
+            request_id=request_id,
+            status=DownloadStatus.READY,
+            created_at=datetime.now(),
+        )
+
+        package_facade.create(package1)
+        package_facade.create(package2)
+
+        package_state = PackageStateService()
+
+        package_state.transition(
+            package1.package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        package_state.transition(
+            package1.package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        package_state.transition(
+            package2.package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        package_state.transition(
+            package2.package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        request = RequestFacade().get(
+            request_id
+        )
+
+        self.assertIsNotNone(request)
+
+        self.assertEqual(
+            request.status,
+            DownloadStatus.COMPLETED,
+        )
 
 if __name__ == "__main__":
     unittest.main()

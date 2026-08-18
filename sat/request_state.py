@@ -23,6 +23,7 @@ class RequestStateService:
         ),
         DownloadStatus.READY: (
             DownloadStatus.DOWNLOADING,
+            DownloadStatus.COMPLETED,
             DownloadStatus.ERROR,
         ),
         DownloadStatus.DOWNLOADING: (
