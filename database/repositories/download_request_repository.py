@@ -47,7 +47,6 @@ class DownloadRequestRepository:
             ),
         )
 
-        self._database.connection.commit()
         cursor.close()
 
     def get_by_id(
@@ -105,7 +104,6 @@ class DownloadRequestRepository:
             ),
         )
 
-        self._database.connection.commit()
 
         cursor.close()
 

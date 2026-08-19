@@ -2,7 +2,7 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : database/repositories/request_manager.py
-Versión    : 1.3.0
+Versión    : 1.4.0
 Autor      : Luis Castruita
 ===============================================================================
 """
@@ -19,121 +19,79 @@ from .request_context import RequestContext
 class RequestManager:
     """Punto de entrada para administrar solicitudes y paquetes SAT."""
 
-    def __init__(self) -> None:
-        self.context = RequestContext()
+    def __init__(
+        self,
+        context: RequestContext | None = None,
+    ) -> None:
+        self.context = context or RequestContext()
 
     def create(
         self,
         request,
     ) -> None:
-        self.context.database.connect()
         self.context.database.initialize()
-
-        try:
-            self.context.service.create(request)
-        finally:
-            self.context.database.disconnect()
+        self.context.service.create(request)
 
     def get(
         self,
         request_id: str,
     ):
-        self.context.database.connect()
-
-        try:
-            return self.context.service.get(
-                request_id
-            )
-        finally:
-            self.context.database.disconnect()
+        return self.context.service.get(
+            request_id
+        )
 
     def list(self):
-        self.context.database.connect()
-
-        try:
-            return self.context.service.list()
-        finally:
-            self.context.database.disconnect()
+        return self.context.service.list()
 
     def update_status(
         self,
         request_id: str,
         status,
     ) -> None:
-        self.context.database.connect()
-
-        try:
-            self.context.service.update_status(
-                request_id,
-                status,
-            )
-        finally:
-            self.context.database.disconnect()
+        self.context.service.update_status(
+            request_id,
+            status,
+        )
 
     def get_detail(
         self,
         request_id: str,
     ) -> DownloadRequestDetail | None:
-        self.context.database.connect()
-
-        try:
-            return self.context.service.get_detail(
-                request_id
-            )
-        finally:
-            self.context.database.disconnect()
+        return self.context.service.get_detail(
+            request_id
+        )
 
     def create_package(
         self,
         package,
     ) -> None:
-        self.context.database.connect()
         self.context.database.initialize()
-
-        try:
-            self.context.package_service.create(
-                package
-            )
-        finally:
-            self.context.database.disconnect()
+        self.context.package_service.create(
+            package
+        )
 
     def get_package(
         self,
         package_id: str,
     ):
-        self.context.database.connect()
-
-        try:
-            return self.context.package_service.get(
-                package_id
-            )
-        finally:
-            self.context.database.disconnect()
+        return self.context.package_service.get(
+            package_id
+        )
 
     def list_packages(
         self,
         request_id: str,
     ):
-        self.context.database.connect()
-
-        try:
-            return self.context.package_service.list_by_request(
-                request_id
-            )
-        finally:
-            self.context.database.disconnect()
+        return self.context.package_service.list_by_request(
+            request_id
+        )
 
     def update_package_status(
         self,
         package_id: str,
         status,
     ) -> None:
-        self.context.database.connect()
-
-        try:
-            self.context.package_service.update_status(
-                package_id,
-                status,
-            )
-        finally:
-            self.context.database.disconnect()
+        self.context.package_service.update_status(
+            package_id,
+            status,
+        )

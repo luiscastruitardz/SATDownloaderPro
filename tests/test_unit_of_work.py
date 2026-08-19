@@ -137,6 +137,60 @@ class TestUnitOfWork(unittest.TestCase):
                 database.disconnect()
                 Paths.DATABASE_FILE = original_path
 
+    def test_session_can_control_transaction(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_session.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            database = DatabaseManager()
+
+            try:
+                with UnitOfWork(database) as manager:
+                    manager.connection.execute(
+                        """
+                        CREATE TABLE test_session (
+                            id INTEGER PRIMARY KEY,
+                            value TEXT
+                        )
+                        """
+                    )
+
+                    manager.connection.execute(
+                        """
+                        INSERT INTO test_session (value)
+                        VALUES (?)
+                        """,
+                        ("session",),
+                    )
+
+                connection = sqlite3.connect(
+                    database_file
+                )
+
+                try:
+                    row = connection.execute(
+                        """
+                        SELECT value
+                        FROM test_session
+                        WHERE id = 1
+                        """
+                    ).fetchone()
+                finally:
+                    connection.close()
+
+                self.assertIsNotNone(row)
+                self.assertEqual(
+                    row[0],
+                    "session",
+                )
+
+            finally:
+                database.disconnect()
+                Paths.DATABASE_FILE = original_path
 
 if __name__ == "__main__":
     unittest.main()
