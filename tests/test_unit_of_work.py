@@ -244,6 +244,188 @@ class TestUnitOfWork(unittest.TestCase):
 
             finally:
                 Paths.DATABASE_FILE = original_path
+    def test_session_commits_request_and_packages_together(self) -> None:
+        from database.repositories.request_session import RequestSession
+        from models.entities import (
+            DownloadPackage,
+            DownloadRequest,
+        )
+        from models.enums import DownloadStatus, RequestType
+        from datetime import datetime
+        from uuid import uuid4
 
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_request_packages.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            request_id = f"REQ-TX-{uuid4().hex[:12]}"
+            package1_id = f"PKG-TX-1-{uuid4().hex[:8]}"
+            package2_id = f"PKG-TX-2-{uuid4().hex[:8]}"
+
+            try:
+                with RequestSession() as manager:
+                    manager.create(
+                        DownloadRequest(
+                            request_id=request_id,
+                            request_type=RequestType.XML,
+                            status=DownloadStatus.READY,
+                            created_at=datetime.now(),
+                        )
+                    )
+
+                    manager.create_package(
+                        DownloadPackage(
+                            package_id=package1_id,
+                            request_id=request_id,
+                            status=DownloadStatus.READY,
+                            created_at=datetime.now(),
+                        )
+                    )
+
+                    manager.create_package(
+                        DownloadPackage(
+                            package_id=package2_id,
+                            request_id=request_id,
+                            status=DownloadStatus.READY,
+                            created_at=datetime.now(),
+                        )
+                    )
+
+                connection = sqlite3.connect(
+                    database_file
+                )
+
+                try:
+                    request_row = connection.execute(
+                        """
+                        SELECT request_id
+                        FROM download_requests
+                        WHERE request_id = ?
+                        """,
+                        (request_id,),
+                    ).fetchone()
+
+                    package_rows = connection.execute(
+                        """
+                        SELECT package_id
+                        FROM download_packages
+                        WHERE request_id = ?
+                        ORDER BY package_id
+                        """,
+                        (request_id,),
+                    ).fetchall()
+                finally:
+                    connection.close()
+
+                self.assertIsNotNone(request_row)
+
+                self.assertEqual(
+                    request_row[0],
+                    request_id,
+                )
+
+                self.assertEqual(
+                    len(package_rows),
+                    2,
+                )
+
+                self.assertEqual(
+                    package_rows[0][0],
+                    package1_id,
+                )
+
+                self.assertEqual(
+                    package_rows[1][0],
+                    package2_id,
+                )
+
+            finally:
+                Paths.DATABASE_FILE = original_path
+
+    def test_session_rolls_back_request_and_packages_together(
+        self,
+    ) -> None:
+        from database.repositories.request_session import RequestSession
+        from models.entities import (
+            DownloadPackage,
+            DownloadRequest,
+        )
+        from models.enums import DownloadStatus, RequestType
+        from datetime import datetime
+        from uuid import uuid4
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_request_packages_rollback.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            request_id = f"REQ-ROLLBACK-{uuid4().hex[:12]}"
+            package_id = f"PKG-ROLLBACK-{uuid4().hex[:8]}"
+
+            try:
+                try:
+                    with RequestSession() as manager:
+                        manager.create(
+                            DownloadRequest(
+                                request_id=request_id,
+                                request_type=RequestType.XML,
+                                status=DownloadStatus.READY,
+                                created_at=datetime.now(),
+                            )
+                        )
+
+                        manager.create_package(
+                            DownloadPackage(
+                                package_id=package_id,
+                                request_id=request_id,
+                                status=DownloadStatus.READY,
+                                created_at=datetime.now(),
+                            )
+                        )
+
+                        raise RuntimeError(
+                            "error de prueba"
+                        )
+
+                except RuntimeError:
+                    pass
+
+                connection = sqlite3.connect(
+                    database_file
+                )
+
+                try:
+                    request_row = connection.execute(
+                        """
+                        SELECT request_id
+                        FROM download_requests
+                        WHERE request_id = ?
+                        """,
+                        (request_id,),
+                    ).fetchone()
+
+                    package_row = connection.execute(
+                        """
+                        SELECT package_id
+                        FROM download_packages
+                        WHERE package_id = ?
+                        """,
+                        (package_id,),
+                    ).fetchone()
+                finally:
+                    connection.close()
+
+                self.assertIsNone(request_row)
+                self.assertIsNone(package_row)
+
+            finally:
+                Paths.DATABASE_FILE = original_path
 if __name__ == "__main__":
     unittest.main()
