@@ -204,6 +204,63 @@ class TestPackagePersistence(unittest.TestCase):
             package_id,
         )
 
+    def test_request_detail_reads_request_and_packages(self) -> None:
+        request_id = f"REQ-DETAIL-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade = PackageFacade()
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=f"PKG-DETAIL-1-{uuid4().hex[:8]}",
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=f"PKG-DETAIL-2-{uuid4().hex[:8]}",
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        detail = RequestFacade().get_detail(
+            request_id
+        )
+
+        self.assertIsNotNone(detail)
+
+        self.assertEqual(
+            detail.request.request_id,
+            request_id,
+        )
+
+        self.assertEqual(
+            len(detail.packages),
+            2,
+        )
+
+        self.assertEqual(
+            detail.packages[0].request_id,
+            request_id,
+        )
+
+        self.assertEqual(
+            detail.packages[1].request_id,
+            request_id,
+        )
 
 if __name__ == "__main__":
     unittest.main()
