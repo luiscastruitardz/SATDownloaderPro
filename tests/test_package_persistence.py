@@ -262,5 +262,44 @@ class TestPackagePersistence(unittest.TestCase):
             request_id,
         )
 
+    def test_request_detail_uses_active_session(self) -> None:
+        request_id = f"REQ-SESSION-{uuid4().hex[:12]}"
+
+        request = DownloadRequest(
+            request_id=request_id,
+            request_type=RequestType.XML,
+            status=DownloadStatus.READY,
+            created_at=datetime.now(),
+        )
+
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(request)
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=f"PKG-SESSION-{uuid4().hex[:8]}",
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        detail = request_facade.get_detail(
+            request_id
+        )
+
+        self.assertIsNotNone(detail)
+
+        self.assertEqual(
+            detail.request.request_id,
+            request_id,
+        )
+
+        self.assertEqual(
+            len(detail.packages),
+            1,
+        )
 if __name__ == "__main__":
     unittest.main()
