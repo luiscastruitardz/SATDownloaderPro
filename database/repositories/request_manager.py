@@ -29,7 +29,6 @@ class RequestManager:
         self,
         request,
     ) -> None:
-        self.context.database.initialize()
         self.context.service.create(request)
 
     def get(
@@ -65,7 +64,6 @@ class RequestManager:
         self,
         package,
     ) -> None:
-        self.context.database.initialize()
         self.context.package_service.create(
             package
         )

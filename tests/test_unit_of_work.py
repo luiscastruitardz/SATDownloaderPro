@@ -192,5 +192,58 @@ class TestUnitOfWork(unittest.TestCase):
                 database.disconnect()
                 Paths.DATABASE_FILE = original_path
 
+    def test_request_session_initializes_database(self) -> None:
+        from database.repositories.request_session import RequestSession
+        from models.entities import DownloadRequest
+        from models.enums import DownloadStatus, RequestType
+        from datetime import datetime
+        from uuid import uuid4
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_session_database.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            try:
+                with RequestSession() as manager:
+                    request_id = f"REQ-UOW-{uuid4().hex[:12]}"
+
+                    manager.create(
+                        DownloadRequest(
+                            request_id=request_id,
+                            request_type=RequestType.XML,
+                            status=DownloadStatus.READY,
+                            created_at=datetime.now(),
+                        )
+                    )
+
+                connection = sqlite3.connect(
+                    database_file
+                )
+
+                try:
+                    row = connection.execute(
+                        """
+                        SELECT request_id
+                        FROM download_requests
+                        WHERE request_id = ?
+                        """,
+                        (request_id,),
+                    ).fetchone()
+                finally:
+                    connection.close()
+
+                self.assertIsNotNone(row)
+                self.assertEqual(
+                    row[0],
+                    request_id,
+                )
+
+            finally:
+                Paths.DATABASE_FILE = original_path
+
 if __name__ == "__main__":
     unittest.main()

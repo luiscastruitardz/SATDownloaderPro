@@ -24,6 +24,7 @@ class RequestSession:
 
     def __enter__(self) -> RequestManager:
         self.unit_of_work.__enter__()
+        self.manager.context.database.initialize()
         return self.manager
 
     def __exit__(
