@@ -9,12 +9,15 @@ Autor      : Luis Castruita
 
 from __future__ import annotations
 
+import datetime
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from models.enums import DocumentType
+from database.repositories.request_facade import RequestFacade
+from models.entities import DownloadRequest
+from models.enums import DocumentType, DownloadStatus, RequestType
 from sat.download_manager import DownloadManager
 from sat.download_response import DownloadResponseParser
 from sat.request_manager import DownloadParameters
@@ -184,9 +187,13 @@ class TestDownloadManager(unittest.TestCase):
     def test_write_content(self) -> None:
         with TemporaryDirectory() as temp_dir:
             original_downloads = Paths.DOWNLOADS
+            original_database_file = Paths.DATABASE_FILE
 
             try:
                 Paths.DOWNLOADS = Path(temp_dir)
+                Paths.DATABASE_FILE = (
+                    Path(temp_dir) / "test_sat_flow.db"
+                )
 
                 manager = DownloadManager()
 
@@ -208,6 +215,7 @@ class TestDownloadManager(unittest.TestCase):
 
             finally:
                 Paths.DOWNLOADS = original_downloads
+                Paths.DATABASE_FILE = original_database_file
 
 
 class TestRequestPersistenceService(unittest.TestCase):
@@ -296,11 +304,6 @@ class TestSatClientFlow(unittest.TestCase):
     """Pruebas del flujo completo de SatClient."""
 
     def test_request_verify_and_download(self) -> None:
-        client = SatClient()
-
-        client.set_authentication_token(
-            "TOKEN-TEST"
-        )
         package_id = f"PKG-{uuid4().hex[:12]}"
 
         class FakeRequests:
@@ -395,41 +398,52 @@ class TestSatClientFlow(unittest.TestCase):
         class FakePersistence:
             def __init__(self):
                 self.responses = []
+                self.service = RequestPersistenceService()
 
             def persist(self, response):
                 self.responses.append(response)
-                return response
-
-        requests = FakeRequests()
-        verify = FakeVerify()
-        downloads = FakeDownloads()
-        persistence = FakePersistence()
-
-        client.requests = requests
-        client.verify = verify
-        client.downloads = downloads
-        client.persistence = persistence
-
-        class FakeState:
-            def __init__(self):
-                self.transitions = []
-
-            def transition(self, request_id, status):
-                self.transitions.append(
-                    (request_id, status)
-                )
-
-        state = FakeState()
-
-        client.state = state
+                return self.service.persist(response)
 
         with TemporaryDirectory() as temp_dir:
             original_downloads = Paths.DOWNLOADS
+            original_database_file = Paths.DATABASE_FILE
 
             try:
                 Paths.DOWNLOADS = Path(
                     temp_dir
                 )
+                Paths.DATABASE_FILE = (
+                    Path(temp_dir) / "test_sat_flow.db"
+                )
+
+                client = SatClient()
+
+                client.set_authentication_token(
+                    "TOKEN-TEST"
+                )
+
+                requests = FakeRequests()
+                verify = FakeVerify()
+                downloads = FakeDownloads()
+                persistence = FakePersistence()
+
+                client.requests = requests
+                client.verify = verify
+                client.downloads = downloads
+                client.persistence = persistence
+
+                class FakeState:
+                    def __init__(self):
+                        self.transitions = []
+
+                    def transition(self, request_id, status):
+                        self.transitions.append(
+                            (request_id, status)
+                        )
+
+                state = FakeState()
+
+                client.state = state
 
                 parameters = DownloadParameters(
                     DocumentType.INGRESO,
@@ -517,6 +531,7 @@ class TestSatClientFlow(unittest.TestCase):
 
             finally:
                 Paths.DOWNLOADS = original_downloads
+                Paths.DATABASE_FILE = original_database_file
 
 
 if __name__ == "__main__":

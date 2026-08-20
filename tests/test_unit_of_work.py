@@ -427,5 +427,40 @@ class TestUnitOfWork(unittest.TestCase):
 
             finally:
                 Paths.DATABASE_FILE = original_path
+
+    def test_foreign_key_rejects_package_without_request(
+        self,
+    ) -> None:
+        from database.repositories.request_session import RequestSession
+        from models.entities import DownloadPackage
+        from models.enums import DownloadStatus
+        from datetime import datetime
+        from uuid import uuid4
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_foreign_key.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            package_id = f"PKG-FK-{uuid4().hex[:12]}"
+            request_id = f"REQ-NOT-FOUND-{uuid4().hex[:12]}"
+
+            try:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    with RequestSession() as manager:
+                        manager.create_package(
+                            DownloadPackage(
+                                package_id=package_id,
+                                request_id=request_id,
+                                status=DownloadStatus.READY,
+                                created_at=datetime.now(),
+                            )
+                        )
+
+            finally:
+                Paths.DATABASE_FILE = original_path
 if __name__ == "__main__":
     unittest.main()

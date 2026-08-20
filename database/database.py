@@ -47,6 +47,10 @@ class DatabaseManager:
 
             self.connection.row_factory = sqlite3.Row
 
+            if Constants.SQLITE_FOREIGN_KEYS:
+                self.connection.execute(
+                    "PRAGMA foreign_keys = ON"
+                )
         except sqlite3.Error as exc:
             raise DatabaseConnectionError(str(exc)) from exc
 
