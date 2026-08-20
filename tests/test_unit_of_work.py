@@ -614,6 +614,31 @@ class TestUnitOfWork(unittest.TestCase):
                     package["request_id"],
                     "REQ-MIGRATION-001",
                 )
+                database = DatabaseManager()
+                database.connect()
+
+                database.initialize()
+                database.initialize()
+
+                columns_after_reopen = database.connection.execute(
+                    """
+                    PRAGMA table_info(download_packages)
+                    """
+                ).fetchall()
+
+                database.disconnect()
+
+                column_names_after_reopen = [
+                    column["name"]
+                    for column in columns_after_reopen
+                ]
+
+                self.assertEqual(
+                    column_names_after_reopen.count(
+                        "downloaded_at"
+                    ),
+                    1,
+                )
 
             finally:
                 Constants.DATABASE_VERSION = original_version
