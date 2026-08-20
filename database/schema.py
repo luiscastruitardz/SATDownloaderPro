@@ -37,3 +37,12 @@ class DatabaseSchema:
         );
         """,
     )
+
+    MIGRATIONS: dict[int, tuple[str, ...]] = {
+        2: (
+            """
+            ALTER TABLE download_packages
+            ADD COLUMN downloaded_at TEXT
+            """,
+        ),
+    }

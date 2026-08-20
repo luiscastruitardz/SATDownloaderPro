@@ -70,6 +70,36 @@ class DatabaseManager:
             for sql in DatabaseSchema.TABLES:
                 cursor.execute(sql)
 
+            row = cursor.execute(
+                """
+                SELECT database_version
+                FROM system_info
+                WHERE id = 1
+                """
+            ).fetchone()
+
+            current_version = (
+                row["database_version"]
+                if row is not None
+                else 0
+            )
+
+            for version in sorted(
+                DatabaseSchema.MIGRATIONS
+            ):
+                if version <= current_version:
+                    continue
+
+                if version > Constants.DATABASE_VERSION:
+                    break
+
+                for migration_sql in (
+                    DatabaseSchema.MIGRATIONS[version]
+                ):
+                    cursor.execute(migration_sql)
+
+                current_version = version
+
             cursor.execute(
                 """
                 INSERT OR REPLACE INTO system_info

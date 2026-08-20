@@ -498,5 +498,125 @@ class TestUnitOfWork(unittest.TestCase):
             finally:
                 database.disconnect()
                 Paths.DATABASE_FILE = original_path
+
+    def test_database_migrates_existing_version_one_database(
+        self,
+    ) -> None:
+        from database.database import DatabaseManager
+        from shared.constants import Constants
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_migration_v1.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            original_version = Constants.DATABASE_VERSION
+
+            Paths.DATABASE_FILE = database_file
+            Constants.DATABASE_VERSION = 1
+
+            try:
+                database = DatabaseManager()
+                database.connect()
+                database.initialize()
+
+                database.connection.execute(
+                    """
+                    INSERT INTO download_requests
+                    (
+                        request_id,
+                        request_type,
+                        status,
+                        created_at
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        "REQ-MIGRATION-001",
+                        "XML",
+                        "PENDING",
+                        "2026-08-20T10:00:00",
+                    ),
+                )
+
+                database.connection.execute(
+                    """
+                    INSERT INTO download_packages
+                    (
+                        package_id,
+                        request_id,
+                        status,
+                        created_at
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        "PKG-MIGRATION-001",
+                        "REQ-MIGRATION-001",
+                        "READY",
+                        "2026-08-20T10:01:00",
+                    ),
+                )
+
+                database.connection.commit()
+                database.disconnect()
+
+                Constants.DATABASE_VERSION = 2
+
+                database = DatabaseManager()
+                database.connect()
+                database.initialize()
+
+                columns = database.connection.execute(
+                    """
+                    PRAGMA table_info(download_packages)
+                    """
+                ).fetchall()
+
+                version = database.connection.execute(
+                    """
+                    SELECT database_version
+                    FROM system_info
+                    WHERE id = 1
+                    """
+                ).fetchone()
+
+                package = database.connection.execute(
+                    """
+                    SELECT package_id, request_id
+                    FROM download_packages
+                    WHERE package_id = ?
+                    """,
+                    ("PKG-MIGRATION-001",),
+                ).fetchone()
+
+                database.disconnect()
+
+                column_names = [
+                    column["name"]
+                    for column in columns
+                ]
+
+                self.assertIn(
+                    "downloaded_at",
+                    column_names,
+                )
+
+                self.assertEqual(
+                    version["database_version"],
+                    2,
+                )
+
+                self.assertIsNotNone(package)
+
+                self.assertEqual(
+                    package["request_id"],
+                    "REQ-MIGRATION-001",
+                )
+
+            finally:
+                Constants.DATABASE_VERSION = original_version
+                Paths.DATABASE_FILE = original_path
 if __name__ == "__main__":
     unittest.main()
