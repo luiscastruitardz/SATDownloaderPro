@@ -462,5 +462,41 @@ class TestUnitOfWork(unittest.TestCase):
 
             finally:
                 Paths.DATABASE_FILE = original_path
+
+    def test_database_version_is_registered(self) -> None:
+        from database.database import DatabaseManager
+        from shared.constants import Constants
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_database_version.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            database = DatabaseManager()
+
+            try:
+                database.connect()
+                database.initialize()
+
+                row = database.connection.execute(
+                    """
+                    SELECT database_version
+                    FROM system_info
+                    WHERE id = 1
+                    """
+                ).fetchone()
+
+                self.assertIsNotNone(row)
+                self.assertEqual(
+                    row["database_version"],
+                    Constants.DATABASE_VERSION,
+                )
+
+            finally:
+                database.disconnect()
+                Paths.DATABASE_FILE = original_path
 if __name__ == "__main__":
     unittest.main()

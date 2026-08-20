@@ -70,6 +70,25 @@ class DatabaseManager:
             for sql in DatabaseSchema.TABLES:
                 cursor.execute(sql)
 
+            cursor.execute(
+                """
+                INSERT OR REPLACE INTO system_info
+                (
+                    id,
+                    database_version,
+                    created_at
+                )
+                VALUES (?, ?, ?)
+                """,
+                (
+                    1,
+                    Constants.DATABASE_VERSION,
+                    __import__(
+                        "datetime"
+                    ).datetime.now().isoformat(),
+                ),
+            )
+
             self.connection.commit()
             cursor.close()
 
