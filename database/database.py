@@ -67,6 +67,10 @@ class DatabaseManager:
         try:
             cursor = self.connection.cursor()
 
+            self.connection.execute(
+                "BEGIN"
+            )
+
             for sql in DatabaseSchema.TABLES:
                 cursor.execute(sql)
 
@@ -123,4 +127,7 @@ class DatabaseManager:
             cursor.close()
 
         except sqlite3.Error as exc:
-            raise DatabaseExecutionError(str(exc)) from exc
+            self.connection.rollback()
+            raise DatabaseExecutionError(
+                str(exc)
+            ) from exc
