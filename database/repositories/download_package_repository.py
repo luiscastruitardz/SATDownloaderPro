@@ -63,7 +63,8 @@ class DownloadPackageRepository:
             package_id,
             request_id,
             status,
-            created_at
+            created_at,
+            downloaded_at
         FROM download_packages
         WHERE package_id = ?
         """
@@ -89,6 +90,13 @@ class DownloadPackageRepository:
             created_at=datetime.fromisoformat(
                 row["created_at"]
             ),
+            downloaded_at=(
+                datetime.fromisoformat(
+                    row["downloaded_at"]
+                )
+                if row["downloaded_at"] is not None
+                else None
+            ),
         )
 
     def list_by_request(
@@ -100,7 +108,8 @@ class DownloadPackageRepository:
             package_id,
             request_id,
             status,
-            created_at
+            created_at,
+            downloaded_at
         FROM download_packages
         WHERE request_id = ?
         ORDER BY created_at
@@ -125,6 +134,13 @@ class DownloadPackageRepository:
                 created_at=datetime.fromisoformat(
                     row["created_at"]
                 ),
+                downloaded_at=(
+                    datetime.fromisoformat(
+                        row["downloaded_at"]
+                    )
+                    if row["downloaded_at"] is not None
+                    else None
+                ),
             )
             for row in rows
         ]
@@ -134,20 +150,41 @@ class DownloadPackageRepository:
         package_id: str,
         status: DownloadStatus,
     ) -> None:
-        sql = """
-        UPDATE download_packages
-        SET status = ?
-        WHERE package_id = ?
-        """
+        if status == DownloadStatus.COMPLETED:
+            sql = """
+            UPDATE download_packages
+            SET
+                status = ?,
+                downloaded_at = COALESCE(
+                    downloaded_at,
+                    ?
+                )
+            WHERE package_id = ?
+            """
+
+            parameters = (
+                status.value,
+                datetime.now().isoformat(),
+                package_id,
+            )
+
+        else:
+            sql = """
+            UPDATE download_packages
+            SET status = ?
+            WHERE package_id = ?
+            """
+
+            parameters = (
+                status.value,
+                package_id,
+            )
 
         cursor = self._database.connection.cursor()
 
         cursor.execute(
             sql,
-            (
-                status.value,
-                package_id,
-            ),
+            parameters,
         )
 
         cursor.close()

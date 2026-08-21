@@ -301,5 +301,166 @@ class TestPackagePersistence(unittest.TestCase):
             len(detail.packages),
             1,
         )
+
+    def test_downloaded_at_is_none_until_package_is_completed(
+        self,
+    ) -> None:
+        request_id = f"REQ-DOWNLOADED-{uuid4().hex[:12]}"
+        package_id = f"PKG-DOWNLOADED-{uuid4().hex[:12]}"
+
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package = package_facade.get(
+            package_id
+        )
+
+        self.assertIsNotNone(package)
+
+        self.assertIsNone(
+            package.downloaded_at
+        )
+
+    def test_downloaded_at_is_registered_when_package_is_completed(
+        self,
+    ) -> None:
+        request_id = f"REQ-DOWNLOADED-AT-{uuid4().hex[:12]}"
+        package_id = f"PKG-DOWNLOADED-AT-{uuid4().hex[:12]}"
+
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.update_status(
+            package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        package_facade.update_status(
+            package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        package = package_facade.get(
+            package_id
+        )
+
+        self.assertIsNotNone(package)
+
+        self.assertEqual(
+            package.status,
+            DownloadStatus.COMPLETED,
+        )
+
+        self.assertIsNotNone(
+            package.downloaded_at
+        )
+
+        self.assertIsInstance(
+            package.downloaded_at,
+            datetime,
+        )
+
+    def test_downloaded_at_is_not_overwritten_when_package_is_completed_again(
+        self,
+    ) -> None:
+        request_id = f"REQ-DOWNLOADED-ONCE-{uuid4().hex[:12]}"
+        package_id = f"PKG-DOWNLOADED-ONCE-{uuid4().hex[:12]}"
+
+        request_facade = RequestFacade()
+        package_facade = PackageFacade()
+
+        request_facade.create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        package_facade.update_status(
+            package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        package_facade.update_status(
+            package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        first_package = package_facade.get(
+            package_id
+        )
+
+        self.assertIsNotNone(first_package)
+
+        self.assertIsNotNone(
+            first_package.downloaded_at
+        )
+
+        first_downloaded_at = (
+            first_package.downloaded_at
+        )
+
+        package_facade.update_status(
+            package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        second_package = package_facade.get(
+            package_id
+        )
+
+        self.assertIsNotNone(second_package)
+
+        self.assertEqual(
+            second_package.downloaded_at,
+            first_downloaded_at,
+        )
 if __name__ == "__main__":
     unittest.main()

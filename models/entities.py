@@ -20,6 +20,7 @@ class DownloadPackage:
     request_id: str
     status: DownloadStatus
     created_at: datetime
+    downloaded_at: datetime | None = None
 
 
 @dataclass(slots=True)

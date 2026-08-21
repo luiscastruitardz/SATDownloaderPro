@@ -68,7 +68,7 @@ class Constants:
 
     SQLITE_SYNCHRONOUS: str = "NORMAL"
 
-    DATABASE_VERSION: int = 1
+    DATABASE_VERSION: int = 2
 
     # =========================================================================
     # FORMATOS
