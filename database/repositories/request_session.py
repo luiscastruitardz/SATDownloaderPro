@@ -23,9 +23,18 @@ class RequestSession:
         )
 
     def __enter__(self) -> RequestManager:
-        self.unit_of_work.__enter__()
-        self.manager.context.database.initialize()
-        return self.manager
+        try:
+            self.unit_of_work.__enter__()
+            self.manager.context.database.initialize()
+            return self.manager
+
+        except Exception:
+            self.unit_of_work.__exit__(
+                Exception,
+                None,
+                None,
+            )
+            raise
 
     def __exit__(
         self,

@@ -244,6 +244,40 @@ class TestUnitOfWork(unittest.TestCase):
 
             finally:
                 Paths.DATABASE_FILE = original_path
+
+    def test_request_session_closes_connection_when_initialize_fails(
+        self,
+    ) -> None:
+        from database.repositories.request_session import (
+            RequestSession,
+        )
+
+        session = RequestSession()
+
+        database = session.manager.context.database
+
+        original_initialize = database.initialize
+
+        def failing_initialize() -> None:
+            raise RuntimeError(
+                "Error de inicialización de prueba."
+            )
+
+        database.initialize = failing_initialize
+
+        try:
+            with self.assertRaises(RuntimeError):
+                with session:
+                    pass
+
+            from database.exceptions import DatabaseConnectionError
+
+            with self.assertRaises(DatabaseConnectionError):
+                database.connection
+
+        finally:
+            database.initialize = original_initialize
+
     def test_session_commits_request_and_packages_together(self) -> None:
         from database.repositories.request_session import RequestSession
         from models.entities import (
