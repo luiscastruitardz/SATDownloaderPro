@@ -346,6 +346,78 @@ class TestUnitOfWork(unittest.TestCase):
             finally:
                 Paths.DATABASE_FILE = original_path
 
+    def test_session_rolls_back_request_and_package_together(
+        self,
+    ) -> None:
+        from datetime import datetime
+        from uuid import uuid4
+
+        from database.repositories.request_session import (
+            RequestSession,
+        )
+        from models.entities import (
+            DownloadPackage,
+            DownloadRequest,
+        )
+        from models.enums import (
+            DownloadStatus,
+            RequestType,
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir)
+                / "test_session_rollback_request_package.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            request_id = (
+                f"REQ-ROLLBACK-{uuid4().hex[:12]}"
+            )
+            package_id = (
+                f"PKG-ROLLBACK-{uuid4().hex[:12]}"
+            )
+
+            try:
+                with self.assertRaises(RuntimeError):
+                    with RequestSession() as manager:
+                        manager.create(
+                            DownloadRequest(
+                                request_id=request_id,
+                                request_type=RequestType.XML,
+                                status=DownloadStatus.READY,
+                                created_at=datetime.now(),
+                            )
+                        )
+
+                        manager.create_package(
+                            DownloadPackage(
+                                package_id=package_id,
+                                request_id=request_id,
+                                status=DownloadStatus.READY,
+                                created_at=datetime.now(),
+                            )
+                        )
+
+                        raise RuntimeError(
+                            "Forzar rollback."
+                        )
+
+                with RequestSession() as manager:
+                    self.assertIsNone(
+                        manager.get(request_id)
+                    )
+
+                    self.assertEqual(
+                        manager.list_packages(request_id),
+                        [],
+                    )
+
+            finally:
+                Paths.DATABASE_FILE = original_path
+
     def test_session_rolls_back_request_and_packages_together(
         self,
     ) -> None:
