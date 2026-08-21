@@ -159,5 +159,13 @@ class TestSatClientStateFlow(unittest.TestCase):
                     DownloadStatus.COMPLETED,
                 )
 
+                self.assertIsNotNone(
+                    package.downloaded_at
+                )
+
+                self.assertIsInstance(
+                    package.downloaded_at,
+                    datetime,
+                )
             finally:
                 Paths.DOWNLOADS = original_downloads
