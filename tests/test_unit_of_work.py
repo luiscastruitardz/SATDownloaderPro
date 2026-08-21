@@ -768,100 +768,6 @@ class TestUnitOfWork(unittest.TestCase):
             original_path = Paths.DATABASE_FILE
 
             Paths.DATABASE_FILE = database_file
-            Constants.DATABASE_VERSION = 2
-
-            DatabaseSchema.MIGRATIONS = {
-                2: (
-                    """
-                    ALTER TABLE download_packages
-                    ADD COLUMN downloaded_at TEXT
-                    """,
-                    """
-                    ALTER TABLE table_that_does_not_exist
-                    ADD COLUMN invalid_column TEXT
-                    """,
-                ),
-            }
-
-            try:
-                database = DatabaseManager()
-                database.connect()
-
-                with self.assertRaises(Exception):
-                    database.initialize()
-
-                database.disconnect()
-                database = DatabaseManager()
-                database.connect()
-
-                columns = database.connection.execute(
-                    """
-                    PRAGMA table_info(download_packages)
-                    """
-                ).fetchall()
-
-                version = database.connection.execute(
-                    """
-                    SELECT database_version
-                    FROM system_info
-                    WHERE id = 1
-                    """
-                ).fetchone()
-
-                database.disconnect()
-
-                column_names = [
-                    column["name"]
-                    for column in columns
-                ]
-
-                self.assertNotIn(
-                    "downloaded_at",
-                    column_names,
-                )
-
-                self.assertIsNotNone(version)
-                self.assertEqual(
-                    version["database_version"],
-                    1,
-                )
-
-            finally:
-                DatabaseSchema.MIGRATIONS = original_migrations
-                Constants.DATABASE_VERSION = original_version
-                Paths.DATABASE_FILE = original_path
-
-    def test_database_migration_rolls_back_on_failure(
-        self,
-    ) -> None:
-        from database.database import DatabaseManager
-        from database.schema import DatabaseSchema
-        from shared.constants import Constants
-
-        original_migrations = DatabaseSchema.MIGRATIONS
-        original_version = Constants.DATABASE_VERSION
-
-        with TemporaryDirectory() as temp_dir:
-            database_file = (
-                Path(temp_dir) / "test_migration_rollback.db"
-            )
-
-            original_path = Paths.DATABASE_FILE
-
-            Paths.DATABASE_FILE = database_file
-
-            DatabaseSchema.MIGRATIONS = {
-                2: (
-                    """
-                    ALTER TABLE download_packages
-                    ADD COLUMN downloaded_at TEXT
-                    """,
-                    """
-                    ALTER TABLE table_that_does_not_exist
-                    ADD COLUMN invalid_column TEXT
-                    """,
-                ),
-            }
 
             try:
                 Constants.DATABASE_VERSION = 1
@@ -869,10 +775,22 @@ class TestUnitOfWork(unittest.TestCase):
                 database = DatabaseManager()
                 database.connect()
                 database.initialize()
-
                 database.disconnect()
 
                 Constants.DATABASE_VERSION = 2
+
+                DatabaseSchema.MIGRATIONS = {
+                    2: (
+                        """
+                        ALTER TABLE download_packages
+                        ADD COLUMN downloaded_at TEXT
+                        """,
+                        """
+                        ALTER TABLE table_that_does_not_exist
+                        ADD COLUMN invalid_column TEXT
+                        """,
+                    ),
+                }
 
                 database = DatabaseManager()
                 database.connect()
@@ -881,7 +799,6 @@ class TestUnitOfWork(unittest.TestCase):
                     database.initialize()
 
                 database.disconnect()
-
                 database = DatabaseManager()
                 database.connect()
 
