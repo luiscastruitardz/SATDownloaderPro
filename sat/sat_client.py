@@ -231,10 +231,6 @@ class SatClient:
                     DownloadStatus.COMPLETED,
                 )
 
-                self.state.transition(
-                    request_id,
-                    DownloadStatus.COMPLETED,
-                )
             else:
                 self.package_state.transition(
                     package_id,

@@ -139,10 +139,6 @@ class TestSatClientStateFlow(unittest.TestCase):
                             request_id,
                             DownloadStatus.DOWNLOADING,
                         ),
-                        (
-                            request_id,
-                            DownloadStatus.COMPLETED,
-                        ),
                     ],
                 )
 
@@ -169,3 +165,126 @@ class TestSatClientStateFlow(unittest.TestCase):
                 )
             finally:
                 Paths.DOWNLOADS = original_downloads
+
+    def test_download_does_not_complete_request_until_all_packages_are_completed(
+        self,
+    ):
+        request_id = f"REQ-MULTI-{uuid4().hex[:12]}"
+        package1_id = f"PKG-MULTI-1-{uuid4().hex[:12]}"
+        package2_id = f"PKG-MULTI-2-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=package1_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=package2_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        client = SatClient()
+        client.set_authentication_token("TOKEN-TEST")
+
+        class FakeDownloads:
+
+            def send_request(self, package_id, token):
+                return (
+                    "<Response>"
+                    "<CodEstatus>5000</CodEstatus>"
+                    "<Mensaje>Descarga exitosa</Mensaje>"
+                    "<Paquete>SG9sYSBTQVQ=</Paquete>"
+                    "</Response>"
+                )
+
+            def parse_response(self, response, package_id):
+                return DownloadResponseParser().parse(
+                    response,
+                    package_id,
+                )
+
+            def download_response(self, response):
+                return DownloadManager().download(
+                    response.package_id,
+                    response.content,
+                )
+
+        client.downloads = FakeDownloads()
+
+        with TemporaryDirectory() as temp_dir:
+            original_downloads = Paths.DOWNLOADS
+
+            try:
+                Paths.DOWNLOADS = Path(temp_dir)
+
+                result = client.download_package(
+                    package1_id,
+                    request_id,
+                )
+
+                self.assertTrue(
+                    result.downloaded
+                )
+
+                request = RequestFacade().get(
+                    request_id
+                )
+
+                self.assertIsNotNone(
+                    request
+                )
+
+                self.assertNotEqual(
+                    request.status,
+                    DownloadStatus.COMPLETED,
+                )
+
+                package1 = PackageFacade().get(
+                    package1_id
+                )
+
+                package2 = PackageFacade().get(
+                    package2_id
+                )
+
+                self.assertIsNotNone(
+                    package1
+                )
+
+                self.assertIsNotNone(
+                    package2
+                )
+
+                self.assertEqual(
+                    package1.status,
+                    DownloadStatus.COMPLETED,
+                )
+
+                self.assertEqual(
+                    package2.status,
+                    DownloadStatus.READY,
+                )
+
+            finally:
+                Paths.DOWNLOADS = original_downloads
+
+
+if __name__ == "__main__":
+    unittest.main()
