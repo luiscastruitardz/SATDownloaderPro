@@ -462,5 +462,114 @@ class TestPackagePersistence(unittest.TestCase):
             second_package.downloaded_at,
             first_downloaded_at,
         )
+
+    def test_completed_request_and_packages_persist_after_reopen(
+        self,
+    ) -> None:
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from shared.paths import Paths
+
+        request_id = f"REQ-REOPEN-{uuid4().hex[:12]}"
+        package1_id = f"PKG-REOPEN-1-{uuid4().hex[:12]}"
+        package2_id = f"PKG-REOPEN-2-{uuid4().hex[:12]}"
+
+        with TemporaryDirectory() as temp_dir:
+            database_file = (
+                Path(temp_dir) / "test_reopen.db"
+            )
+
+            original_path = Paths.DATABASE_FILE
+            Paths.DATABASE_FILE = database_file
+
+            try:
+                RequestFacade().create(
+                    DownloadRequest(
+                        request_id=request_id,
+                        request_type=RequestType.XML,
+                        status=DownloadStatus.READY,
+                        created_at=datetime.now(),
+                    )
+                )
+
+                package_facade = PackageFacade()
+
+                package_facade.create(
+                    DownloadPackage(
+                        package_id=package1_id,
+                        request_id=request_id,
+                        status=DownloadStatus.READY,
+                        created_at=datetime.now(),
+                    )
+                )
+
+                package_facade.create(
+                    DownloadPackage(
+                        package_id=package2_id,
+                        request_id=request_id,
+                        status=DownloadStatus.READY,
+                        created_at=datetime.now(),
+                    )
+                )
+
+                from sat.package_state import PackageStateService
+
+                package_state = PackageStateService()
+
+                package_state.transition(
+                    package1_id,
+                    DownloadStatus.DOWNLOADING,
+                )
+
+                package_state.transition(
+                    package1_id,
+                    DownloadStatus.COMPLETED,
+                )
+
+                package_state.transition(
+                    package2_id,
+                    DownloadStatus.DOWNLOADING,
+                )
+
+                package_state.transition(
+                    package2_id,
+                    DownloadStatus.COMPLETED,
+                )
+
+                request = RequestFacade().get(
+                    request_id
+                )
+
+                self.assertIsNotNone(request)
+                self.assertEqual(
+                    request.status,
+                    DownloadStatus.COMPLETED,
+                )
+
+                packages = package_facade.list_by_request(
+                    request_id
+                )
+
+                self.assertEqual(
+                    len(packages),
+                    2,
+                )
+
+                for package in packages:
+                    self.assertEqual(
+                        package.status,
+                        DownloadStatus.COMPLETED,
+                    )
+                    self.assertIsNotNone(
+                        package.downloaded_at
+                    )
+                    self.assertIsInstance(
+                        package.downloaded_at,
+                        datetime,
+                    )
+
+            finally:
+                Paths.DATABASE_FILE = original_path
 if __name__ == "__main__":
     unittest.main()
