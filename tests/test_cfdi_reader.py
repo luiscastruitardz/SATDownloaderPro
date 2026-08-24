@@ -482,6 +482,115 @@ class TestCfdiReader(unittest.TestCase):
             Decimal("0.00"),
         )
 
+    def test_reads_multiple_concepts_from_cfdi_40(self) -> None:
+        reader = CfdiReader()
 
+        xml = CFDI_XML.replace(
+            """    <cfdi:Complemento>""",
+            """    <cfdi:Conceptos>
+        <cfdi:Concepto
+            ClaveProdServ="10101504"
+            Cantidad="2.00"
+            ClaveUnidad="H87"
+            Unidad="Pieza"
+            Descripcion="PRODUCTO UNO"
+            ValorUnitario="500.00"
+            Importe="1000.00"
+            Descuento="0.00" />
+
+        <cfdi:Concepto
+            ClaveProdServ="10101505"
+            Cantidad="3.00"
+            ClaveUnidad="KGM"
+            Unidad="Kilogramo"
+            Descripcion="PRODUCTO DOS"
+            ValorUnitario="100.00"
+            Importe="300.00"
+            Descuento="10.00" />
+    </cfdi:Conceptos>
+
+    <cfdi:Complemento>""",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "with-multiple-concepts.xml"
+
+            xml_path.write_text(
+                xml,
+                encoding="utf-8",
+            )
+
+            document = reader.read(
+                xml_path
+            )
+
+        self.assertEqual(
+            len(document.concepts),
+            2,
+        )
+
+        first_concept = document.concepts[0]
+
+        self.assertEqual(
+            first_concept.product_service_code,
+            "10101504",
+        )
+
+        self.assertEqual(
+            first_concept.quantity,
+            Decimal("2.00"),
+        )
+
+        self.assertEqual(
+            first_concept.description,
+            "PRODUCTO UNO",
+        )
+
+        self.assertEqual(
+            first_concept.amount,
+            Decimal("1000.00"),
+        )
+
+        second_concept = document.concepts[1]
+
+        self.assertEqual(
+            second_concept.product_service_code,
+            "10101505",
+        )
+
+        self.assertEqual(
+            second_concept.quantity,
+            Decimal("3.00"),
+        )
+
+        self.assertEqual(
+            second_concept.unit_code,
+            "KGM",
+        )
+
+        self.assertEqual(
+            second_concept.unit,
+            "Kilogramo",
+        )
+
+        self.assertEqual(
+            second_concept.description,
+            "PRODUCTO DOS",
+        )
+
+        self.assertEqual(
+            second_concept.unit_value,
+            Decimal("100.00"),
+        )
+
+        self.assertEqual(
+            second_concept.amount,
+            Decimal("300.00"),
+        )
+
+        self.assertEqual(
+            second_concept.discount,
+            Decimal("10.00"),
+        )
 if __name__ == "__main__":
     unittest.main()
