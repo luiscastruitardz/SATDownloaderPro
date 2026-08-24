@@ -1,0 +1,72 @@
+"""
+===============================================================================
+SAT Downloader Pro
+Archivo    : models/cfdi.py
+Versión    : 1.0.0
+Autor      : Luis Castruita
+===============================================================================
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+
+
+@dataclass(slots=True)
+class CfdiParty:
+    """Representa al emisor o receptor de un CFDI."""
+
+    rfc: str
+    name: str
+
+    def __post_init__(self) -> None:
+        if not self.rfc.strip():
+            raise ValueError(
+                "El RFC es obligatorio."
+            )
+
+        if not self.name.strip():
+            raise ValueError(
+                "El nombre es obligatorio."
+            )
+
+
+@dataclass(slots=True)
+class CfdiDocument:
+    """Representa los datos básicos de un CFDI."""
+
+    version: str
+    uuid: str
+    series: str
+    folio: str
+    issue_date: datetime
+    document_type: str
+    currency: str
+    subtotal: Decimal
+    discount: Decimal
+    total: Decimal
+    issuer: CfdiParty
+    receiver: CfdiParty
+
+    def __post_init__(self) -> None:
+        if not self.version.strip():
+            raise ValueError(
+                "La versión es obligatoria."
+            )
+
+        if not self.uuid.strip():
+            raise ValueError(
+                "El uuid es obligatorio."
+            )
+
+        if not self.document_type.strip():
+            raise ValueError(
+                "El tipo de comprobante es obligatorio."
+            )
+
+        if not self.currency.strip():
+            raise ValueError(
+                "La moneda es obligatoria."
+            )
