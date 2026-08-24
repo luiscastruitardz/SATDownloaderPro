@@ -90,6 +90,46 @@ class TestPackageStateService(unittest.TestCase):
                 DownloadStatus.READY,
             )
 
+    def test_request_does_not_complete_when_a_package_is_in_error(
+        self,
+    ) -> None:
+        package2_id = f"PKG-PSTATE-2-{uuid4().hex[:12]}"
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=package2_id,
+                request_id=self.request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        self.service.transition(
+            self.package_id,
+            DownloadStatus.DOWNLOADING,
+        )
+
+        self.service.transition(
+            self.package_id,
+            DownloadStatus.COMPLETED,
+        )
+
+        self.service.transition(
+            package2_id,
+            DownloadStatus.ERROR,
+        )
+
+        request = RequestFacade().get(
+            self.request_id
+        )
+
+        self.assertIsNotNone(request)
+
+        self.assertNotEqual(
+            request.status,
+            DownloadStatus.COMPLETED,
+        )
+
     def test_missing_package_is_rejected(self) -> None:
         with self.assertRaisesRegex(
             RuntimeError,
