@@ -34,6 +34,43 @@ class CfdiParty:
 
 
 @dataclass(slots=True)
+class CfdiTransferredTax:
+    """Representa un impuesto trasladado de un concepto CFDI."""
+
+    tax_code: str
+    factor_type: str
+    base: Decimal
+    rate: Decimal
+    amount: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.tax_code.strip():
+            raise ValueError(
+                "La clave del impuesto trasladado es obligatoria."
+            )
+
+        if not self.factor_type.strip():
+            raise ValueError(
+                "El tipo de factor del impuesto trasladado es obligatorio."
+            )
+
+        if self.base < Decimal("0"):
+            raise ValueError(
+                "La base del impuesto trasladado no puede ser negativa."
+            )
+
+        if self.rate < Decimal("0"):
+            raise ValueError(
+                "La tasa del impuesto trasladado no puede ser negativa."
+            )
+
+        if self.amount < Decimal("0"):
+            raise ValueError(
+                "El importe del impuesto trasladado no puede ser negativo."
+            )
+
+
+@dataclass(slots=True)
 class CfdiConcept:
     """Representa un concepto de un CFDI."""
 
@@ -48,6 +85,7 @@ class CfdiConcept:
     transferred_tax_base: Decimal = Decimal("0.00")
     transferred_tax_rate: Decimal = Decimal("0.00")
     transferred_tax_amount: Decimal = Decimal("0.00")
+    transferred_taxes: tuple[CfdiTransferredTax, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.product_service_code.strip():

@@ -14,7 +14,12 @@ from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from models.cfdi import CfdiConcept, CfdiDocument, CfdiParty
+from models.cfdi import (
+    CfdiConcept,
+    CfdiDocument,
+    CfdiParty,
+    CfdiTransferredTax,
+)
 
 
 class CfdiReader:
@@ -175,40 +180,20 @@ class CfdiReader:
             "cfdi:Concepto",
             self.CFDI_NAMESPACE,
         ):
+            transferred_taxes = self._read_transferred_taxes(
+                concept_element
+            )
+
             tax_base = Decimal("0.00")
             tax_rate = Decimal("0.00")
             tax_amount = Decimal("0.00")
 
-            tax_element = concept_element.find(
-                "cfdi:Impuestos/cfdi:Traslados/cfdi:Traslado",
-                self.CFDI_NAMESPACE,
-            )
-
-            if tax_element is not None:
-                if tax_element.attrib.get(
-                    "Impuesto",
-                    "",
-                ) == "002":
-                    tax_base = self._parse_decimal(
-                        tax_element.attrib.get(
-                            "Base",
-                            "0",
-                        )
-                    )
-
-                    tax_rate = self._parse_decimal(
-                        tax_element.attrib.get(
-                            "TasaOCuota",
-                            "0",
-                        )
-                    )
-
-                    tax_amount = self._parse_decimal(
-                        tax_element.attrib.get(
-                            "Importe",
-                            "0",
-                        )
-                    )
+            for tax in transferred_taxes:
+                if tax.tax_code == "002":
+                    tax_base = tax.base
+                    tax_rate = tax.rate
+                    tax_amount = tax.amount
+                    break
 
             concepts.append(
                 CfdiConcept(
@@ -255,12 +240,62 @@ class CfdiReader:
                     transferred_tax_base=tax_base,
                     transferred_tax_rate=tax_rate,
                     transferred_tax_amount=tax_amount,
+                    transferred_taxes=tuple(
+                        transferred_taxes
+                    ),
                 )
             )
 
         return tuple(
             concepts
         )
+
+    def _read_transferred_taxes(
+        self,
+        concept_element: ET.Element,
+    ) -> list[CfdiTransferredTax]:
+        """Lee todos los impuestos trasladados de un concepto."""
+
+        taxes: list[CfdiTransferredTax] = []
+
+        tax_elements = concept_element.findall(
+            "cfdi:Impuestos/cfdi:Traslados/cfdi:Traslado",
+            self.CFDI_NAMESPACE,
+        )
+
+        for tax_element in tax_elements:
+            taxes.append(
+                CfdiTransferredTax(
+                    tax_code=tax_element.attrib.get(
+                        "Impuesto",
+                        "",
+                    ),
+                    factor_type=tax_element.attrib.get(
+                        "TipoFactor",
+                        "",
+                    ),
+                    base=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Base",
+                            "0",
+                        )
+                    ),
+                    rate=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "TasaOCuota",
+                            "0",
+                        )
+                    ),
+                    amount=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Importe",
+                            "0",
+                        )
+                    ),
+                )
+            )
+
+        return taxes
 
     def _read_uuid(
         self,
