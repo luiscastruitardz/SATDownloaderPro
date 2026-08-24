@@ -34,6 +34,61 @@ class CfdiParty:
 
 
 @dataclass(slots=True)
+class CfdiConcept:
+    """Representa un concepto de un CFDI."""
+
+    product_service_code: str
+    quantity: Decimal
+    unit_code: str
+    unit: str
+    description: str
+    unit_value: Decimal
+    amount: Decimal
+    discount: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.product_service_code.strip():
+            raise ValueError(
+                "La clave de producto o servicio es obligatoria."
+            )
+
+        if not self.unit_code.strip():
+            raise ValueError(
+                "La clave de unidad es obligatoria."
+            )
+
+        if not self.unit.strip():
+            raise ValueError(
+                "La unidad es obligatoria."
+            )
+
+        if not self.description.strip():
+            raise ValueError(
+                "La descripción es obligatoria."
+            )
+
+        if self.quantity <= Decimal("0"):
+            raise ValueError(
+                "La cantidad debe ser mayor que cero."
+            )
+
+        if self.unit_value < Decimal("0"):
+            raise ValueError(
+                "El valor unitario no puede ser negativo."
+            )
+
+        if self.amount < Decimal("0"):
+            raise ValueError(
+                "El importe no puede ser negativo."
+            )
+
+        if self.discount < Decimal("0"):
+            raise ValueError(
+                "El descuento no puede ser negativo."
+            )
+
+
+@dataclass(slots=True)
 class CfdiDocument:
     """Representa los datos básicos de un CFDI."""
 
@@ -49,6 +104,7 @@ class CfdiDocument:
     total: Decimal
     issuer: CfdiParty
     receiver: CfdiParty
+    concepts: tuple[CfdiConcept, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.version.strip():

@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from models.cfdi import CfdiDocument
+from models.cfdi import CfdiConcept, CfdiDocument, CfdiParty
 from sat.cfdi_reader import CfdiReader
 
 
@@ -50,6 +50,7 @@ class TestCfdiReader(unittest.TestCase):
 
         with TemporaryDirectory() as temp_dir:
             xml_path = Path(temp_dir) / "cfdi.xml"
+
             xml_path.write_text(
                 CFDI_XML,
                 encoding="utf-8",
@@ -174,8 +175,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            """
-    <cfdi:Emisor
+            """    <cfdi:Emisor
         Rfc="AAA010101AAA"
         Nombre="PROVEEDOR DE PRUEBA" />
 """,
@@ -202,8 +202,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            """
-    <cfdi:Receptor
+            """    <cfdi:Receptor
         Rfc="BBB010101BBB"
         Nombre="EMPRESA RECEPTORA" />
 """,
@@ -230,8 +229,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            """
-    <cfdi:Complemento>
+            """    <cfdi:Complemento>
         <tfd:TimbreFiscalDigital
             UUID="12345678-1234-1234-1234-123456789012"
             Version="1.1" />
@@ -260,7 +258,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'Fecha="2026-08-24T10:30:00"',
+            '    Fecha="2026-08-24T10:30:00"',
             "",
         )
 
@@ -284,7 +282,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'UUID="12345678-1234-1234-1234-123456789012"',
+            '            UUID="12345678-1234-1234-1234-123456789012"',
             "",
         )
 
@@ -308,7 +306,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'Rfc="AAA010101AAA"',
+            '        Rfc="AAA010101AAA"',
             "",
         )
 
@@ -332,7 +330,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'Nombre="PROVEEDOR DE PRUEBA"',
+            '        Nombre="PROVEEDOR DE PRUEBA"',
             "",
         )
 
@@ -356,7 +354,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'Rfc="BBB010101BBB"',
+            '        Rfc="BBB010101BBB"',
             "",
         )
 
@@ -380,7 +378,7 @@ class TestCfdiReader(unittest.TestCase):
         reader = CfdiReader()
 
         xml = CFDI_XML.replace(
-            'Nombre="EMPRESA RECEPTORA"',
+            '        Nombre="EMPRESA RECEPTORA"',
             "",
         )
 
@@ -399,5 +397,91 @@ class TestCfdiReader(unittest.TestCase):
                 reader.read(
                     xml_path
                 )
+
+    def test_reads_concept_from_cfdi_40(self) -> None:
+        reader = CfdiReader()
+
+        xml = CFDI_XML.replace(
+            """    <cfdi:Complemento>""",
+            """    <cfdi:Conceptos>
+        <cfdi:Concepto
+            ClaveProdServ="10101504"
+            Cantidad="2.00"
+            ClaveUnidad="H87"
+            Unidad="Pieza"
+            Descripcion="PRODUCTO DE PRUEBA"
+            ValorUnitario="500.00"
+            Importe="1000.00"
+            Descuento="0.00" />
+    </cfdi:Conceptos>
+
+    <cfdi:Complemento>""",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "with-concept.xml"
+
+            xml_path.write_text(
+                xml,
+                encoding="utf-8",
+            )
+
+            document = reader.read(
+                xml_path
+            )
+
+        self.assertEqual(
+            len(document.concepts),
+            1,
+        )
+
+        concept = document.concepts[0]
+
+        self.assertIsInstance(
+            concept,
+            CfdiConcept,
+        )
+
+        self.assertEqual(
+            concept.product_service_code,
+            "10101504",
+        )
+
+        self.assertEqual(
+            concept.quantity,
+            Decimal("2.00"),
+        )
+
+        self.assertEqual(
+            concept.unit_code,
+            "H87",
+        )
+
+        self.assertEqual(
+            concept.unit,
+            "Pieza",
+        )
+
+        self.assertEqual(
+            concept.description,
+            "PRODUCTO DE PRUEBA",
+        )
+
+        self.assertEqual(
+            concept.unit_value,
+            Decimal("500.00"),
+        )
+
+        self.assertEqual(
+            concept.amount,
+            Decimal("1000.00"),
+        )
+
+        self.assertEqual(
+            concept.discount,
+            Decimal("0.00"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

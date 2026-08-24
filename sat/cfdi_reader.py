@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from models.cfdi import CfdiDocument, CfdiParty
+from models.cfdi import CfdiConcept, CfdiDocument, CfdiParty
 
 
 class CfdiReader:
@@ -108,6 +108,10 @@ class CfdiReader:
             ),
         )
 
+        concepts = self._read_concepts(
+            root
+        )
+
         return CfdiDocument(
             version=version,
             uuid=uuid,
@@ -148,7 +152,75 @@ class CfdiReader:
             ),
             issuer=issuer,
             receiver=receiver,
+            concepts=concepts,
         )
+
+    def _read_concepts(
+        self,
+        root: ET.Element,
+    ) -> tuple[CfdiConcept, ...]:
+        """Lee los conceptos del CFDI."""
+
+        concepts_element = root.find(
+            "cfdi:Conceptos",
+            self.CFDI_NAMESPACE,
+        )
+
+        if concepts_element is None:
+            return ()
+
+        concepts: list[CfdiConcept] = []
+
+        for element in concepts_element.findall(
+            "cfdi:Concepto",
+            self.CFDI_NAMESPACE,
+        ):
+            concepts.append(
+                CfdiConcept(
+                    product_service_code=element.attrib.get(
+                        "ClaveProdServ",
+                        "",
+                    ),
+                    quantity=self._parse_decimal(
+                        element.attrib.get(
+                            "Cantidad",
+                            "0",
+                        )
+                    ),
+                    unit_code=element.attrib.get(
+                        "ClaveUnidad",
+                        "",
+                    ),
+                    unit=element.attrib.get(
+                        "Unidad",
+                        "",
+                    ),
+                    description=element.attrib.get(
+                        "Descripcion",
+                        "",
+                    ),
+                    unit_value=self._parse_decimal(
+                        element.attrib.get(
+                            "ValorUnitario",
+                            "0",
+                        )
+                    ),
+                    amount=self._parse_decimal(
+                        element.attrib.get(
+                            "Importe",
+                            "0",
+                        )
+                    ),
+                    discount=self._parse_decimal(
+                        element.attrib.get(
+                            "Descuento",
+                            "0",
+                        )
+                    ),
+                )
+            )
+
+        return tuple(concepts)
 
     def _read_uuid(
         self,

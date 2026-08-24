@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime
 from decimal import Decimal
 
-from models.cfdi import CfdiDocument, CfdiParty
+from models.cfdi import CfdiConcept, CfdiDocument, CfdiParty
 
 
 class TestCfdiDocument(unittest.TestCase):
@@ -260,5 +260,112 @@ class TestCfdiDocument(unittest.TestCase):
                 rfc="AAA010101AAA",
                 name="",
             )
+
+    def test_document_contains_concepts(self) -> None:
+        concept = CfdiConcept(
+            product_service_code="10101504",
+            quantity=Decimal("2.00"),
+            unit_code="H87",
+            unit="Pieza",
+            description="PRODUCTO DE PRUEBA",
+            unit_value=Decimal("500.00"),
+            amount=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+        )
+
+        document = CfdiDocument(
+            version="4.0",
+            uuid="12345678-1234-1234-1234-123456789012",
+            series="A",
+            folio="100",
+            issue_date=datetime(
+                2026,
+                8,
+                24,
+                10,
+                30,
+            ),
+            document_type="I",
+            currency="MXN",
+            subtotal=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+            total=Decimal("1160.00"),
+            issuer=self._issuer(),
+            receiver=self._receiver(),
+            concepts=(concept,),
+        )
+
+        self.assertEqual(
+            len(document.concepts),
+            1,
+        )
+
+        self.assertIs(
+            document.concepts[0],
+            concept,
+        )
+    def test_document_contains_multiple_concepts(self) -> None:
+        concept1 = CfdiConcept(
+            product_service_code="10101504",
+            quantity=Decimal("2.00"),
+            unit_code="H87",
+            unit="Pieza",
+            description="PRODUCTO UNO",
+            unit_value=Decimal("500.00"),
+            amount=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+        )
+
+        concept2 = CfdiConcept(
+            product_service_code="10101505",
+            quantity=Decimal("3.00"),
+            unit_code="H87",
+            unit="Pieza",
+            description="PRODUCTO DOS",
+            unit_value=Decimal("100.00"),
+            amount=Decimal("300.00"),
+            discount=Decimal("10.00"),
+        )
+
+        document = CfdiDocument(
+            version="4.0",
+            uuid="12345678-1234-1234-1234-123456789012",
+            series="A",
+            folio="100",
+            issue_date=datetime(
+                2026,
+                8,
+                24,
+                10,
+                30,
+            ),
+            document_type="I",
+            currency="MXN",
+            subtotal=Decimal("1300.00"),
+            discount=Decimal("10.00"),
+            total=Decimal("1496.40"),
+            issuer=self._issuer(),
+            receiver=self._receiver(),
+            concepts=(
+                concept1,
+                concept2,
+            ),
+        )
+
+        self.assertEqual(
+            len(document.concepts),
+            2,
+        )
+
+        self.assertIs(
+            document.concepts[0],
+            concept1,
+        )
+
+        self.assertIs(
+            document.concepts[1],
+            concept2,
+        )
+
 if __name__ == "__main__":
     unittest.main()
