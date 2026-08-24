@@ -53,7 +53,7 @@ class Paths:
 
     DOCS = ROOT / "docs"
 
-    XML = ROOT / "xml"
+    XML = ROOT / "data_xml"
 
     # -------------------------------------------------------------------------
     # Archivos principales
