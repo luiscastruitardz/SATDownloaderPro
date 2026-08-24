@@ -285,6 +285,71 @@ class TestSatClientStateFlow(unittest.TestCase):
             finally:
                 Paths.DOWNLOADS = original_downloads
 
+    def test_download_failure_moves_package_and_request_to_error(
+        self,
+    ) -> None:
+        request_id = f"REQ-ERROR-{uuid4().hex[:12]}"
+        package_id = f"PKG-ERROR-{uuid4().hex[:12]}"
+
+        RequestFacade().create(
+            DownloadRequest(
+                request_id=request_id,
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        PackageFacade().create(
+            DownloadPackage(
+                package_id=package_id,
+                request_id=request_id,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
+        client = SatClient()
+        client.set_authentication_token("TOKEN-TEST")
+
+        class FakeDownloads:
+
+            def send_request(self, package_id, token):
+                raise RuntimeError(
+                    "Error simulado de descarga SAT."
+                )
+
+        client.downloads = FakeDownloads()
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "Error simulado de descarga SAT",
+        ):
+            client.download_package(
+                package_id,
+                request_id,
+            )
+
+        package = PackageFacade().get(
+            package_id
+        )
+
+        request = RequestFacade().get(
+            request_id
+        )
+
+        self.assertIsNotNone(package)
+        self.assertIsNotNone(request)
+
+        self.assertEqual(
+            package.status,
+            DownloadStatus.ERROR,
+        )
+
+        self.assertEqual(
+            request.status,
+            DownloadStatus.ERROR,
+        )
 
 if __name__ == "__main__":
     unittest.main()
