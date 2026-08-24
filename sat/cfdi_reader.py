@@ -159,7 +159,7 @@ class CfdiReader:
         self,
         root: ET.Element,
     ) -> tuple[CfdiConcept, ...]:
-        """Lee los conceptos del CFDI."""
+        """Lee todos los conceptos del CFDI."""
 
         concepts_element = root.find(
             "cfdi:Conceptos",
@@ -171,56 +171,96 @@ class CfdiReader:
 
         concepts: list[CfdiConcept] = []
 
-        for element in concepts_element.findall(
+        for concept_element in concepts_element.findall(
             "cfdi:Concepto",
             self.CFDI_NAMESPACE,
         ):
+            tax_base = Decimal("0.00")
+            tax_rate = Decimal("0.00")
+            tax_amount = Decimal("0.00")
+
+            tax_element = concept_element.find(
+                "cfdi:Impuestos/cfdi:Traslados/cfdi:Traslado",
+                self.CFDI_NAMESPACE,
+            )
+
+            if tax_element is not None:
+                if tax_element.attrib.get(
+                    "Impuesto",
+                    "",
+                ) == "002":
+                    tax_base = self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Base",
+                            "0",
+                        )
+                    )
+
+                    tax_rate = self._parse_decimal(
+                        tax_element.attrib.get(
+                            "TasaOCuota",
+                            "0",
+                        )
+                    )
+
+                    tax_amount = self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Importe",
+                            "0",
+                        )
+                    )
+
             concepts.append(
                 CfdiConcept(
-                    product_service_code=element.attrib.get(
+                    product_service_code=concept_element.attrib.get(
                         "ClaveProdServ",
                         "",
                     ),
                     quantity=self._parse_decimal(
-                        element.attrib.get(
+                        concept_element.attrib.get(
                             "Cantidad",
                             "0",
                         )
                     ),
-                    unit_code=element.attrib.get(
+                    unit_code=concept_element.attrib.get(
                         "ClaveUnidad",
                         "",
                     ),
-                    unit=element.attrib.get(
+                    unit=concept_element.attrib.get(
                         "Unidad",
                         "",
                     ),
-                    description=element.attrib.get(
+                    description=concept_element.attrib.get(
                         "Descripcion",
                         "",
                     ),
                     unit_value=self._parse_decimal(
-                        element.attrib.get(
+                        concept_element.attrib.get(
                             "ValorUnitario",
                             "0",
                         )
                     ),
                     amount=self._parse_decimal(
-                        element.attrib.get(
+                        concept_element.attrib.get(
                             "Importe",
                             "0",
                         )
                     ),
                     discount=self._parse_decimal(
-                        element.attrib.get(
+                        concept_element.attrib.get(
                             "Descuento",
                             "0",
                         )
                     ),
+                    transferred_tax_base=tax_base,
+                    transferred_tax_rate=tax_rate,
+                    transferred_tax_amount=tax_amount,
                 )
             )
 
-        return tuple(concepts)
+        return tuple(
+            concepts
+        )
 
     def _read_uuid(
         self,

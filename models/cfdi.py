@@ -45,6 +45,9 @@ class CfdiConcept:
     unit_value: Decimal
     amount: Decimal
     discount: Decimal
+    transferred_tax_base: Decimal = Decimal("0.00")
+    transferred_tax_rate: Decimal = Decimal("0.00")
+    transferred_tax_amount: Decimal = Decimal("0.00")
 
     def __post_init__(self) -> None:
         if not self.product_service_code.strip():
@@ -85,6 +88,21 @@ class CfdiConcept:
         if self.discount < Decimal("0"):
             raise ValueError(
                 "El descuento no puede ser negativo."
+            )
+
+        if self.transferred_tax_base < Decimal("0"):
+            raise ValueError(
+                "La base del impuesto trasladado no puede ser negativa."
+            )
+
+        if self.transferred_tax_rate < Decimal("0"):
+            raise ValueError(
+                "La tasa del impuesto trasladado no puede ser negativa."
+            )
+
+        if self.transferred_tax_amount < Decimal("0"):
+            raise ValueError(
+                "El importe del impuesto trasladado no puede ser negativo."
             )
 
 

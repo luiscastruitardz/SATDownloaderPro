@@ -592,5 +592,92 @@ class TestCfdiReader(unittest.TestCase):
             second_concept.discount,
             Decimal("10.00"),
         )
+
+    def test_reads_transferred_iva_from_concept(self) -> None:
+        reader = CfdiReader()
+
+        xml = CFDI_XML.replace(
+            """    <cfdi:Complemento>""",
+            """    <cfdi:Conceptos>
+        <cfdi:Concepto
+            ClaveProdServ="10101504"
+            Cantidad="2.00"
+            ClaveUnidad="H87"
+            Unidad="Pieza"
+            Descripcion="PRODUCTO CON IVA"
+            ValorUnitario="500.00"
+            Importe="1000.00"
+            Descuento="0.00">
+
+            <cfdi:Impuestos>
+                <cfdi:Traslados>
+                    <cfdi:Traslado
+                        Base="1000.00"
+                        Impuesto="002"
+                        TipoFactor="Tasa"
+                        TasaOCuota="0.160000"
+                        Importe="160.00" />
+                </cfdi:Traslados>
+            </cfdi:Impuestos>
+
+        </cfdi:Concepto>
+    </cfdi:Conceptos>
+
+    <cfdi:Complemento>""",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "with-iva.xml"
+
+            xml_path.write_text(
+                xml,
+                encoding="utf-8",
+            )
+
+            document = reader.read(
+                xml_path
+            )
+
+        self.assertEqual(
+            len(document.concepts),
+            1,
+        )
+
+        concept = document.concepts[0]
+
+        self.assertEqual(
+            concept.product_service_code,
+            "10101504",
+        )
+
+        self.assertEqual(
+            concept.quantity,
+            Decimal("2.00"),
+        )
+
+        self.assertEqual(
+            concept.description,
+            "PRODUCTO CON IVA",
+        )
+
+        self.assertEqual(
+            concept.amount,
+            Decimal("1000.00"),
+        )
+
+        self.assertEqual(
+            concept.transferred_tax_base,
+            Decimal("1000.00"),
+        )
+
+        self.assertEqual(
+            concept.transferred_tax_rate,
+            Decimal("0.160000"),
+        )
+
+        self.assertEqual(
+            concept.transferred_tax_amount,
+            Decimal("160.00"),
+        )
 if __name__ == "__main__":
     unittest.main()
