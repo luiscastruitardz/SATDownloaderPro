@@ -158,6 +158,26 @@ class TestRequestStateService(unittest.TestCase):
             DownloadStatus.ERROR,
         )
 
+    def test_error_is_terminal(self) -> None:
+        self.service.transition(
+            "REQ-STATE-001",
+            DownloadStatus.ERROR,
+        )
+
+        for status in (
+            DownloadStatus.READY,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.COMPLETED,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Transición de estado no permitida",
+            ):
+                self.service.transition(
+                    "REQ-STATE-001",
+                    status,
+                )
+
     def test_invalid_transition_is_rejected(self) -> None:
         with self.assertRaisesRegex(
             RuntimeError,
