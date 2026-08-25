@@ -680,6 +680,90 @@ class TestCfdiReader(unittest.TestCase):
             Decimal("160.00"),
         )
 
+    def test_reads_withheld_tax_from_concept(self) -> None:
+        reader = CfdiReader()
+
+        xml = CFDI_XML.replace(
+            """    <cfdi:Complemento>""",
+            """    <cfdi:Conceptos>
+        <cfdi:Concepto
+            ClaveProdServ="10101504"
+            Cantidad="2.00"
+            ClaveUnidad="H87"
+            Unidad="Pieza"
+            Descripcion="PRODUCTO CON RETENCION"
+            ValorUnitario="500.00"
+            Importe="1000.00"
+            Descuento="0.00"
+        >
+            <cfdi:Impuestos>
+                <cfdi:Retenciones>
+                    <cfdi:Retencion
+                        Base="1000.00"
+                        Impuesto="001"
+                        TipoFactor="Tasa"
+                        TasaOCuota="0.100000"
+                        Importe="100.00"
+                    />
+                </cfdi:Retenciones>
+            </cfdi:Impuestos>
+        </cfdi:Concepto>
+    </cfdi:Conceptos>
+
+    <cfdi:Complemento>""",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "with-withheld-tax.xml"
+
+            xml_path.write_text(
+                xml,
+                encoding="utf-8",
+            )
+
+            document = reader.read(
+                xml_path
+            )
+
+        self.assertEqual(
+            len(document.concepts),
+            1,
+        )
+
+        concept = document.concepts[0]
+
+        self.assertEqual(
+            len(concept.withheld_taxes),
+            1,
+        )
+
+        tax = concept.withheld_taxes[0]
+
+        self.assertEqual(
+            tax.tax_code,
+            "001",
+        )
+
+        self.assertEqual(
+            tax.factor_type,
+            "Tasa",
+        )
+
+        self.assertEqual(
+            tax.base,
+            Decimal("1000.00"),
+        )
+
+        self.assertEqual(
+            tax.rate,
+            Decimal("0.100000"),
+        )
+
+        self.assertEqual(
+            tax.amount,
+            Decimal("100.00"),
+        )
+
     def test_reads_multiple_transferred_taxes_from_concept(self) -> None:
         reader = CfdiReader()
 

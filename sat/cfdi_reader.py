@@ -19,6 +19,7 @@ from models.cfdi import (
     CfdiDocument,
     CfdiParty,
     CfdiTransferredTax,
+    CfdiWithheldTax,
 )
 
 
@@ -183,7 +184,9 @@ class CfdiReader:
             transferred_taxes = self._read_transferred_taxes(
                 concept_element
             )
-
+            withheld_taxes = self._read_withheld_taxes(
+                concept_element
+            )
             tax_base = Decimal("0.00")
             tax_rate = Decimal("0.00")
             tax_amount = Decimal("0.00")
@@ -243,6 +246,9 @@ class CfdiReader:
                     transferred_taxes=tuple(
                         transferred_taxes
                     ),
+                    withheld_taxes=tuple(
+                        withheld_taxes
+                    ),
                 )
             )
 
@@ -266,6 +272,53 @@ class CfdiReader:
         for tax_element in tax_elements:
             taxes.append(
                 CfdiTransferredTax(
+                    tax_code=tax_element.attrib.get(
+                        "Impuesto",
+                        "",
+                    ),
+                    factor_type=tax_element.attrib.get(
+                        "TipoFactor",
+                        "",
+                    ),
+                    base=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Base",
+                            "0",
+                        )
+                    ),
+                    rate=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "TasaOCuota",
+                            "0",
+                        )
+                    ),
+                    amount=self._parse_decimal(
+                        tax_element.attrib.get(
+                            "Importe",
+                            "0",
+                        )
+                    ),
+                )
+            )
+
+        return taxes
+
+    def _read_withheld_taxes(
+        self,
+        concept_element: ET.Element,
+    ) -> list[CfdiWithheldTax]:
+        """Lee todos los impuestos retenidos de un concepto."""
+
+        taxes: list[CfdiWithheldTax] = []
+
+        tax_elements = concept_element.findall(
+            "cfdi:Impuestos/cfdi:Retenciones/cfdi:Retencion",
+            self.CFDI_NAMESPACE,
+        )
+
+        for tax_element in tax_elements:
+            taxes.append(
+                CfdiWithheldTax(
                     tax_code=tax_element.attrib.get(
                         "Impuesto",
                         "",
