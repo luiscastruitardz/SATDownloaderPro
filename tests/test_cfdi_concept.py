@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from decimal import Decimal
 
-from models.cfdi import CfdiConcept
+from models.cfdi import CfdiConcept, CfdiWithheldTax
 
 
 class TestCfdiConcept(unittest.TestCase):
@@ -294,7 +294,92 @@ class TestCfdiConcept(unittest.TestCase):
                 transferred_tax_rate=Decimal("0.160000"),
                 transferred_tax_amount=Decimal("-160.00"),
             )
+    def test_reads_withheld_tax(self) -> None:
+        concept = CfdiConcept(
+            product_service_code="10101504",
+            quantity=Decimal("2.00"),
+            unit_code="H87",
+            unit="Pieza",
+            description="PRODUCTO CON RETENCIÓN",
+            unit_value=Decimal("500.00"),
+            amount=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+            withheld_taxes=(
+                CfdiWithheldTax(
+                    tax_code="001",
+                    factor_type="Tasa",
+                    base=Decimal("1000.00"),
+                    rate=Decimal("0.100000"),
+                    amount=Decimal("100.00"),
+                ),
+            ),
+        )
 
+        self.assertEqual(
+            len(concept.withheld_taxes),
+            1,
+        )
+
+        tax = concept.withheld_taxes[0]
+
+        self.assertEqual(
+            tax.tax_code,
+            "001",
+        )
+
+        self.assertEqual(
+            tax.base,
+            Decimal("1000.00"),
+        )
+
+        self.assertEqual(
+            tax.rate,
+            Decimal("0.100000"),
+        )
+
+        self.assertEqual(
+            tax.amount,
+            Decimal("100.00"),
+        )
+
+    def test_rejects_negative_withheld_tax_base(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "La base del impuesto retenido no puede ser negativa.",
+        ):
+            CfdiWithheldTax(
+                tax_code="001",
+                factor_type="Tasa",
+                base=Decimal("-1000.00"),
+                rate=Decimal("0.100000"),
+                amount=Decimal("100.00"),
+            )
+
+    def test_rejects_negative_withheld_tax_rate(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "La tasa del impuesto retenido no puede ser negativa.",
+        ):
+            CfdiWithheldTax(
+                tax_code="001",
+                factor_type="Tasa",
+                base=Decimal("1000.00"),
+                rate=Decimal("-0.100000"),
+                amount=Decimal("100.00"),
+            )
+
+    def test_rejects_negative_withheld_tax_amount(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "El importe del impuesto retenido no puede ser negativo.",
+        ):
+            CfdiWithheldTax(
+                tax_code="001",
+                factor_type="Tasa",
+                base=Decimal("1000.00"),
+                rate=Decimal("0.100000"),
+                amount=Decimal("-100.00"),
+            )
 
 if __name__ == "__main__":
     unittest.main()
