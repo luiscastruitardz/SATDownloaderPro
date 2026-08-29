@@ -141,6 +141,38 @@ class TestCfdiReader(unittest.TestCase):
             "EMPRESA RECEPTORA",
         )
 
+    def test_reads_payment_information(self) -> None:
+        reader = CfdiReader()
+
+        xml = CFDI_XML.replace(
+            '    TipoDeComprobante="I"',
+            '    TipoDeComprobante="I"\n'
+            '    FormaPago="03"\n'
+            '    MetodoPago="PUE"',
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            xml_path = Path(temp_dir) / "with-payment.xml"
+
+            xml_path.write_text(
+                xml,
+                encoding="utf-8",
+            )
+
+            document = reader.read(
+                xml_path
+            )
+
+        self.assertEqual(
+            document.payment_form,
+            "03",
+        )
+
+        self.assertEqual(
+            document.payment_method,
+            "PUE",
+        )
+
     def test_missing_xml_is_rejected(self) -> None:
         reader = CfdiReader()
 

@@ -198,6 +198,8 @@ class CfdiDocument:
     total: Decimal
     issuer: CfdiParty
     receiver: CfdiParty
+    payment_form: str = ""
+    payment_method: str = ""
     concepts: tuple[CfdiConcept, ...] = ()
 
     def __post_init__(self) -> None:

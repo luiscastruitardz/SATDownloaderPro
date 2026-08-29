@@ -83,6 +83,40 @@ class TestCfdiDocument(unittest.TestCase):
             Decimal("1160.00"),
         )
 
+    def test_document_contains_payment_information(self) -> None:
+        document = CfdiDocument(
+            version="4.0",
+            uuid="12345678-1234-1234-1234-123456789012",
+            series="A",
+            folio="1001",
+            issue_date=datetime(
+                2026,
+                8,
+                24,
+                10,
+                30,
+            ),
+            document_type="I",
+            currency="MXN",
+            subtotal=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+            total=Decimal("1160.00"),
+            issuer=self._issuer(),
+            receiver=self._receiver(),
+            payment_form="03",
+            payment_method="PUE",
+        )
+
+        self.assertEqual(
+            document.payment_form,
+            "03",
+        )
+
+        self.assertEqual(
+            document.payment_method,
+            "PUE",
+        )
+
     def test_rejects_empty_uuid(self) -> None:
         with self.assertRaisesRegex(
             ValueError,

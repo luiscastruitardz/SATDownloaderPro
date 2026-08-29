@@ -138,6 +138,14 @@ class CfdiReader:
                 "Moneda",
                 "",
             ),
+            payment_form=root.attrib.get(
+                "FormaPago",
+                "",
+            ),
+            payment_method=root.attrib.get(
+                "MetodoPago",
+                "",
+            ),
             subtotal=self._parse_decimal(
                 root.attrib.get(
                     "SubTotal",
