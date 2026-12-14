@@ -61,7 +61,20 @@ def _save(name: str, content: str) -> Path:
     return path
 
 
+def _clean_path(value: str) -> Path:
+    """Quita espacios y comillas sobrantes al copiar y pegar rutas."""
+
+    return Path(value.strip().strip('"').strip("'").strip())
+
+
 def _load_fiel(args: argparse.Namespace) -> Fiel:
+    args.cer = _clean_path(args.cer)
+    args.key = _clean_path(args.key)
+
+    for label, path in (("certificado (.cer)", args.cer), ("llave (.key)", args.key)):
+        if not path.is_file():
+            raise FielError(f"No existe el archivo de {label}: {path}")
+
     password = getpass.getpass(
         "Contraseña de la llave privada (no se muestra): "
     )

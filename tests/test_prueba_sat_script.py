@@ -152,6 +152,30 @@ class TestPruebaSatScript(unittest.TestCase):
         for saved in self.script.OUTPUT.glob("*.xml"):
             self.assertNotIn("TOKEN-SECRETO", saved.read_text(encoding="utf-8"))
 
+    def test_paths_with_spaces(self) -> None:
+        output = io.StringIO()
+
+        with (
+            mock.patch("getpass.getpass", return_value=PASSWORD),
+            mock.patch.object(SoapClient, "post", side_effect=fake_sat),
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            code = self.script.main(
+                ["--cer", f" {self.cer} ", "--key", f' "{self.key}"', "autenticar"]
+            )
+
+        self.assertEqual(code, 0, output.getvalue())
+
+    def test_missing_file_does_not_ask_password(self) -> None:
+        with mock.patch("getpass.getpass") as ask, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            code = self.script.main(
+                ["--cer", "no-existe.cer", "--key", str(self.key), "autenticar"]
+            )
+
+        self.assertEqual(code, 1)
+        ask.assert_not_called()
+
     def test_wrong_password(self) -> None:
         code, output = self.run_script("autenticar", password="mala")
 
