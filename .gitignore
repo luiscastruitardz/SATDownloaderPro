@@ -27,3 +27,7 @@ downloads/*
 # Windows
 Thumbs.db
 Desktop.ini
+# e.firma / CSD: nunca versionar certificados ni llaves
+certificados/*
+*.cer
+*.key
