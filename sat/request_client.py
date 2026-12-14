@@ -2,104 +2,83 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/request_client.py
-Versión    : 1.2.0
+Versión    : 2.0.0
 Autor      : Luis Castruita
+
+Descripción:
+    Cliente de SolicitaDescarga (emitidos, recibidos y folio).
 ===============================================================================
 """
 
 from __future__ import annotations
 
-from html import escape
+from sat import endpoints
+from sat.request_manager import (
+    DownloadParameters,
+    FolioParameters,
+    RequestManager,
+)
+from sat.signed_client import SignedClient
 
-from sat.request_manager import DownloadParameters
-from sat.soap_client import SoapClient
 
+class RequestClient(SignedClient):
+    """Arma, firma y envía solicitudes de descarga."""
 
-class RequestClient:
-    """Cliente SOAP para solicitar descargas al SAT."""
-
-    SOAP_ACTION = (
-        "http://DescargaMasivaTerceros.sat.gob.mx/"
-        "ISolicitaDescargaService/SolicitaDescarga"
-    )
-
-    ENDPOINT = (
-        "https://cfdidescargamasivasolicitud.clouda.sat.gob.mx/"
-        "SolicitaDescargaService.svc"
-    )
-
-    def __init__(self) -> None:
-        self._soap = SoapClient()
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._manager = RequestManager()
+        self._last_operation = "SolicitaDescargaEmitidos"
 
     def build_request(
         self,
-        parameters: DownloadParameters,
+        parameters: DownloadParameters | FolioParameters,
     ) -> str:
-        """Construye el SOAP de SolicitaDescarga."""
+        """Sobre SOAP firmado para la solicitud."""
 
-        return f"""<s:Envelope
-    xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
-    xmlns:des="http://DescargaMasivaTerceros.sat.gob.mx">
-    <s:Header/>
-    <s:Body>
-        <des:SolicitaDescarga>
-            <des:solicitud>
-                <des:RfcSolicitante>
-                    {escape(parameters.rfc_emisor)}
-                </des:RfcSolicitante>
-                <des:FechaInicial>
-                    {escape(parameters.start_date)}
-                </des:FechaInicial>
-                <des:FechaFinal>
-                    {escape(parameters.end_date)}
-                </des:FechaFinal>
-                <des:TipoSolicitud>
-                    {escape(parameters.document_type.value)}
-                </des:TipoSolicitud>
-                <des:RfcEmisor>
-                    {escape(parameters.rfc_emisor)}
-                </des:RfcEmisor>
-                <des:RfcReceptor>
-                    {escape(parameters.rfc_receptor)}
-                </des:RfcReceptor>
-            </des:solicitud>
-        </des:SolicitaDescarga>
-    </s:Body>
-</s:Envelope>"""
+        if isinstance(parameters, FolioParameters):
+            operation = "SolicitaDescargaFolio"
+            attributes = {
+                "RfcSolicitante": parameters.rfc,
+                "Folio": parameters.uuid,
+            }
+            lists = {}
+        else:
+            operation = self._manager.operation(parameters)
+            attributes = self._manager.attributes(parameters)
+            lists = self._manager.lists(parameters)
+
+        self._last_operation = operation
+
+        return self.signer.signed_request(
+            operation=operation,
+            node="solicitud",
+            attributes=attributes,
+            lists=lists,
+        )
+
+    def soap_action(self, operation: str | None = None) -> str:
+        return endpoints.REQUEST_ACTION.format(
+            operation=operation or self._last_operation
+        )
 
     def build_headers(
         self,
         token: str,
+        operation: str | None = None,
     ) -> dict[str, str]:
-        """Construye los encabezados requeridos por el SAT."""
-
-        return {
-            "Content-Type": "text/xml; charset=utf-8",
-            "SOAPAction": self.SOAP_ACTION,
-            "Authorization": (
-                f'WRAP access_token="{token}"'
-            ),
-        }
+        return endpoints.token_headers(self.soap_action(operation), token)
 
     def send(
         self,
         envelope: str,
         token: str,
+        operation: str | None = None,
     ) -> str:
-        """Envía la solicitud SOAP al SAT."""
-
         return self._soap.post(
             url=self.endpoint(),
             envelope=envelope,
-            headers=self.build_headers(token),
+            headers=self.build_headers(token, operation),
         )
 
     def endpoint(self) -> str:
-        """Devuelve el endpoint de SolicitaDescarga."""
-
-        return self.ENDPOINT
-
-    def soap_client(self) -> SoapClient:
-        """Devuelve el cliente SOAP."""
-
-        return self._soap
+        return endpoints.REQUEST_URL

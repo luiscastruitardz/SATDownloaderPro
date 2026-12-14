@@ -37,3 +37,18 @@ class DocumentType(str, Enum):
     TRASLADO = "T"
     NOMINA = "N"
     PAGO = "P"
+
+
+class DownloadDirection(str, Enum):
+    """Comprobantes emitidos o recibidos por el RFC solicitante."""
+
+    ISSUED = "EMITIDOS"
+    RECEIVED = "RECIBIDOS"
+
+
+class DocumentStatus(str, Enum):
+    """Estado del comprobante que se solicita (EstadoComprobante)."""
+
+    ALL = "Todos"
+    ACTIVE = "Vigente"
+    CANCELLED = "Cancelado"

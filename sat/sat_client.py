@@ -2,26 +2,29 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/sat_client.py
-Versión    : 2.0.0
+Versión    : 3.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from sat import endpoints
 from sat.authentication_service import AuthenticationService
-from sat.authentication_transport import AuthenticationTransport
 from sat.download_service import SatDownloadService
-from sat.request_manager import DownloadParameters
+from sat.fiel import Fiel, FielError
+from sat.request_manager import DownloadParameters, FolioParameters
 from sat.request_persistence import RequestPersistenceService
 from sat.request_service import SatRequestService
 from sat.request_state import RequestStateService
-from sat.sat_authentication import SatAuthentication
 from sat.token_manager import TokenManager
 from sat.verify_service import SatVerifyService
 from sat.package_state import PackageStateService
 
 from database.repositories.package_facade import PackageFacade
+from shared.constants import Constants
 from models.entities import DownloadPackage
 from models.enums import DownloadStatus
 
@@ -31,9 +34,8 @@ class SatClient:
 
     def __init__(self) -> None:
         self.authentication = AuthenticationService()
-        self.authentication_transport = AuthenticationTransport()
-        self.sat_authentication = SatAuthentication()
         self.tokens = TokenManager()
+        self.fiel: Fiel | None = None
 
         self.requests = SatRequestService()
         self.persistence = RequestPersistenceService()
@@ -45,6 +47,68 @@ class SatClient:
 
         self.packages = PackageFacade()
 
+    def configure(self, fiel: Fiel) -> None:
+        """Asigna la e.firma a todos los servicios que firman peticiones."""
+
+        if not fiel.is_current():
+            raise FielError(
+                "La e.firma no está vigente "
+                f"(vence {fiel.valid_until:%d/%m/%Y})."
+            )
+
+        self.fiel = fiel
+        self.tokens.clear()
+
+        for service in (
+            self.authentication,
+            self.requests,
+            self.verify,
+            self.downloads,
+        ):
+            configure = getattr(service, "configure", None)
+            if configure is not None:
+                configure(fiel)
+
+    def authenticate(self, fiel: Fiel | None = None):
+        """
+        Obtiene un token nuevo del SAT.
+
+        El token dura 5 minutos; se guarda con un margen para renovarlo
+        antes de que venza.
+        """
+
+        if fiel is not None:
+            self.configure(fiel)
+
+        if self.fiel is None:
+            raise RuntimeError("Primero cargue la e.firma.")
+
+        result = self.authentication.authenticate()
+
+        if result.success and result.token:
+            self.set_authentication_token(
+                result.token,
+                Constants.TOKEN_REFRESH_MINUTES,
+            )
+
+        return result
+
+    def ensure_authenticated(self) -> None:
+        """Renueva el token si ya venció y hay e.firma cargada."""
+
+        if self.is_authenticated():
+            return
+
+        if self.fiel is None:
+            raise RuntimeError("No existe un token SAT válido.")
+
+        result = self.authenticate()
+
+        if not result.success:
+            raise RuntimeError(
+                f"El SAT rechazó la autenticación: {result.message}"
+            )
+
     def is_authenticated(self) -> bool:
         """Indica si existe un token SAT vigente."""
 
@@ -53,7 +117,7 @@ class SatClient:
     def authentication_endpoint(self) -> str:
         """Devuelve el endpoint de autenticación."""
 
-        return self.authentication_transport.endpoint()
+        return endpoints.AUTH_URL
 
     def set_authentication_token(
         self,
@@ -73,7 +137,7 @@ class SatClient:
     ):
         """Procesa y almacena el token de una respuesta SAT."""
 
-        result = self.sat_authentication.process_response(
+        result = self.authentication.parse_response(
             xml_response
         )
 
@@ -86,14 +150,11 @@ class SatClient:
 
     def request_download(
         self,
-        parameters: DownloadParameters,
+        parameters: DownloadParameters | FolioParameters,
     ):
         """Envía una solicitud de descarga al SAT."""
 
-        if not self.is_authenticated():
-            raise RuntimeError(
-                "No existe un token SAT válido."
-            )
+        self.ensure_authenticated()
 
         token = self.tokens.get_token().value
 
@@ -117,10 +178,7 @@ class SatClient:
     ):
         """Consulta el estado de una solicitud SAT."""
 
-        if not self.is_authenticated():
-            raise RuntimeError(
-                "No existe un token SAT válido."
-            )
+        self.ensure_authenticated()
 
         token = self.tokens.get_token().value
 
@@ -133,7 +191,13 @@ class SatClient:
             response
         )
 
-        if result.success:
+        if result.is_failed:
+            self.state.transition(
+                request_id,
+                DownloadStatus.ERROR,
+            )
+
+        if result.is_finished:
             self.state.transition(
                 request_id,
                 DownloadStatus.READY,
@@ -150,9 +214,7 @@ class SatClient:
                             package_id=package_id,
                             request_id=request_id,
                             status=DownloadStatus.READY,
-                            created_at=__import__(
-                                "datetime"
-                            ).datetime.now(),
+                            created_at=datetime.now(),
                         )
                     )
 
@@ -165,10 +227,7 @@ class SatClient:
     ):
         """Descarga y persiste un paquete SAT."""
 
-        if not self.is_authenticated():
-            raise RuntimeError(
-                "No existe un token SAT válido."
-            )
+        self.ensure_authenticated()
 
         package = self.packages.get(
             package_id
@@ -185,9 +244,7 @@ class SatClient:
                     package_id=package_id,
                     request_id=request_id,
                     status=DownloadStatus.READY,
-                    created_at=__import__(
-                        "datetime"
-                    ).datetime.now(),
+                    created_at=datetime.now(),
                 )
             )
 

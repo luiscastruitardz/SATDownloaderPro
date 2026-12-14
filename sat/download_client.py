@@ -2,101 +2,50 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/download_client.py
-Versión    : 1.1.0
+Versión    : 2.0.0
 Autor      : Luis Castruita
+
+Descripción:
+    Cliente de descarga de paquetes (Descargar).
 ===============================================================================
 """
 
 from __future__ import annotations
 
-from html import escape
+from sat import endpoints
+from sat.signed_client import SignedClient
 
-from sat.soap_client import SoapClient
 
+class DownloadClient(SignedClient):
+    """Arma, firma y envía la descarga de un paquete."""
 
-class DownloadClient:
-    """Cliente SOAP para descargar paquetes del SAT."""
+    SOAP_ACTION = endpoints.DOWNLOAD_ACTION
 
-    SOAP_ACTION = (
-        "http://DescargaMasivaTerceros.sat.gob.mx/"
-        "IDescargaMasivaTercerosService/"
-        "DescargaMasivaTerceros"
-    )
+    def build_request(self, package_id: str) -> str:
+        if not package_id or not package_id.strip():
+            raise ValueError("package_id es obligatorio.")
 
-    ENDPOINT = (
-        "https://cfdidescargamasivasolicitud.clouda.sat.gob.mx/"
-        "DescargaMasivaTercerosService.svc"
-    )
-
-    def __init__(self) -> None:
-        self._soap = SoapClient()
-
-    def build_request(
-        self,
-        package_id: str,
-    ) -> str:
-        """Construye la solicitud SOAP de descarga."""
-
-        if not package_id.strip():
-            raise ValueError(
-                "package_id es obligatorio."
-            )
-
-        return f"""<s:Envelope
-    xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
-    xmlns:des="http://DescargaMasivaTerceros.sat.gob.mx">
-    <s:Header/>
-    <s:Body>
-        <des:DescargaMasivaTerceros>
-            <des:peticionDescarga>
-                <des:Paquete>{escape(package_id)}</des:Paquete>
-            </des:peticionDescarga>
-        </des:DescargaMasivaTerceros>
-    </s:Body>
-</s:Envelope>"""
-
-    def build_headers(
-        self,
-        token: str,
-    ) -> dict[str, str]:
-        """Construye los encabezados requeridos por el SAT."""
-
-        if not token.strip():
-            raise ValueError(
-                "token es obligatorio."
-            )
-
-        return {
-            "Content-Type": "text/xml; charset=utf-8",
-            "SOAPAction": self.SOAP_ACTION,
-            "Authorization": (
-                f'WRAP access_token="{token}"'
-            ),
-        }
-
-    def send(
-        self,
-        package_id: str,
-        token: str,
-    ) -> str:
-        """Envía la solicitud de descarga al SAT."""
-
-        envelope = self.build_request(
-            package_id
+        return self.signer.signed_request(
+            operation="PeticionDescargaMasivaTercerosEntrada",
+            node="peticionDescarga",
+            attributes={
+                "IdPaquete": package_id.strip(),
+                "RfcSolicitante": self.rfc,
+            },
         )
+
+    def build_headers(self, token: str) -> dict[str, str]:
+        return endpoints.token_headers(self.SOAP_ACTION, token)
+
+    def send(self, package_id: str, token: str) -> str:
+        headers = self.build_headers(token)
 
         return self._soap.post(
             url=self.endpoint(),
-            envelope=envelope,
-            headers=self.build_headers(token),
+            envelope=self.build_request(package_id),
+            headers=headers,
+            timeout=120,
         )
 
     def endpoint(self) -> str:
-        """Devuelve el endpoint de descarga."""
-
-        return self.ENDPOINT
-
-    def soap_client(self) -> SoapClient:
-        """Devuelve el cliente SOAP."""
-
-        return self._soap
+        return endpoints.DOWNLOAD_URL

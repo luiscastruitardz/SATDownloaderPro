@@ -9,6 +9,7 @@ Autor      : Luis Castruita
 
 from __future__ import annotations
 
+from sat.fiel import Fiel
 from sat.download_client import DownloadClient
 from sat.download_manager import DownloadManager, DownloadResult
 from sat.download_response import (
@@ -24,6 +25,11 @@ class SatDownloadService:
         self._client = DownloadClient()
         self._manager = DownloadManager()
         self._parser = DownloadResponseParser()
+
+    def configure(self, fiel: Fiel) -> None:
+        """Asigna la e.firma con la que se firman las peticiones."""
+
+        self._client.configure(fiel)
 
     def build_request(
         self,

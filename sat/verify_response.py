@@ -2,16 +2,35 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/verify_response.py
-Versión    : 1.0.0
+Versión    : 2.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from html import unescape
+
+from sat import soap_xml
+
+# EstadoSolicitud del SAT.
+REQUEST_STATUS_TEXT = {
+    "1": "Aceptada",
+    "2": "En proceso",
+    "3": "Terminada",
+    "4": "Error",
+    "5": "Rechazada",
+    "6": "Vencida",
+}
+
+# CodigoEstadoSolicitud del SAT.
+REQUEST_CODE_TEXT = {
+    "5000": "Solicitud recibida con éxito",
+    "5002": "Se agotaron las solicitudes de por vida con los mismos parámetros",
+    "5003": "Se supera el tope máximo de CFDI o Metadata",
+    "5004": "No se encontró información para los parámetros",
+    "5005": "Ya existe una solicitud vigente con los mismos parámetros",
+}
 
 
 @dataclass(slots=True)
@@ -26,166 +45,55 @@ class VerifyResponse:
     number_of_cfdis: int = 0
     packages: tuple[str, ...] = ()
 
+    @property
+    def is_finished(self) -> bool:
+        """Terminada: los paquetes ya se pueden descargar."""
+        return self.success and self.request_status == "3"
+
+    @property
+    def is_in_progress(self) -> bool:
+        """Aceptada o en proceso: hay que volver a consultar más tarde."""
+        return self.success and self.request_status in ("1", "2")
+
+    @property
+    def is_failed(self) -> bool:
+        """Error, rechazada o vencida: no habrá paquetes."""
+        return self.success and self.request_status in ("4", "5", "6")
+
+    @property
+    def status_text(self) -> str:
+        text = REQUEST_STATUS_TEXT.get(self.request_status, "Desconocido")
+        detail = REQUEST_CODE_TEXT.get(self.request_status_code, "")
+        return f"{text}: {detail}" if detail and self.request_status_code != "5000" else text
+
 
 class VerifyResponseParser:
     """Procesa la respuesta SOAP de VerificaSolicitudDescarga."""
 
-    def parse(
-        self,
-        xml_response: str,
-    ) -> VerifyResponse:
-        """Extrae el estado de una solicitud SAT."""
+    def parse(self, xml_response: str) -> VerifyResponse:
+        if not xml_response or not xml_response.strip():
+            return VerifyResponse(success=False, message="Respuesta SOAP vacía.")
 
-        if not xml_response.strip():
-            return VerifyResponse(
-                success=False,
-                message="Respuesta SOAP vacía.",
-            )
+        root = soap_xml.parse(xml_response)
 
-        if not self._looks_like_xml(xml_response):
-            return VerifyResponse(
-                success=False,
-                message="Respuesta SOAP inválida.",
-            )
+        if root is None:
+            return VerifyResponse(success=False, message="Respuesta SOAP inválida.")
 
-        status_code = self._find_value(
-            xml_response,
-            "CodEstatus",
-        )
-
-        message = self._find_value(
-            xml_response,
-            "Mensaje",
-        )
-
-        request_status = self._find_value(
-            xml_response,
-            "EstadoSolicitud",
-        )
-
-        request_status_code = self._find_value(
-            xml_response,
-            "CodigoEstadoSolicitud",
-        )
-
-        number_text = self._find_value(
-            xml_response,
-            "NumeroCFDIs",
-        )
-
-        packages = self._find_values(
-            xml_response,
-            "IdsPaquetes",
-        )
-
-        status_code = unescape(
-            status_code or ""
-        ).strip()
-
-        message = unescape(
-            message or ""
-        ).strip()
-
-        request_status = unescape(
-            request_status or ""
-        ).strip()
-
-        request_status_code = unescape(
-            request_status_code or ""
-        ).strip()
-
-        number_of_cfdis = self._parse_integer(
-            number_text
-        )
-
-        success = (
-            status_code == "5000"
-            or "exitosa" in message.lower()
-            or "aceptada" in message.lower()
-        )
+        status_code = soap_xml.find_value(root, "CodEstatus")
 
         return VerifyResponse(
-            success=success,
+            success=status_code == "5000",
             status_code=status_code,
-            message=message,
-            request_status=request_status,
-            request_status_code=request_status_code,
-            number_of_cfdis=number_of_cfdis,
-            packages=tuple(packages),
+            message=soap_xml.find_value(root, "Mensaje"),
+            request_status=soap_xml.find_value(root, "EstadoSolicitud"),
+            request_status_code=soap_xml.find_value(root, "CodigoEstadoSolicitud"),
+            number_of_cfdis=self._integer(soap_xml.find_value(root, "NumeroCFDIs")),
+            packages=tuple(soap_xml.find_values(root, "IdsPaquetes")),
         )
 
-    def _find_value(
-        self,
-        xml_response: str,
-        element_name: str,
-    ) -> str | None:
-        """Busca un elemento XML ignorando namespaces."""
-
-        pattern = (
-            rf"<(?:[\w.-]+:)?{re.escape(element_name)}"
-            rf"\b[^>]*>(.*?)"
-            rf"</(?:[\w.-]+:)?{re.escape(element_name)}>"
-        )
-
-        match = re.search(
-            pattern,
-            xml_response,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        if match:
-            return match.group(1)
-
-        return None
-
-    def _find_values(
-        self,
-        xml_response: str,
-        element_name: str,
-    ) -> list[str]:
-        """Busca múltiples elementos XML con el mismo nombre."""
-
-        pattern = (
-            rf"<(?:[\w.-]+:)?{re.escape(element_name)}"
-            rf"\b[^>]*>(.*?)"
-            rf"</(?:[\w.-]+:)?{re.escape(element_name)}>"
-        )
-
-        values = re.findall(
-            pattern,
-            xml_response,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        return [
-            unescape(value).strip()
-            for value in values
-            if value.strip()
-        ]
-
-    def _parse_integer(
-        self,
-        value: str | None,
-    ) -> int:
-        """Convierte un valor numérico a entero."""
-
-        if not value:
-            return 0
-
+    @staticmethod
+    def _integer(value: str) -> int:
         try:
-            return int(value.strip())
-        except ValueError:
+            return int(value)
+        except (TypeError, ValueError):
             return 0
-
-    def _looks_like_xml(
-        self,
-        xml_response: str,
-    ) -> bool:
-        """Valida de forma básica la respuesta."""
-
-        value = xml_response.strip()
-
-        return (
-            value.startswith("<")
-            and value.endswith(">")
-        )

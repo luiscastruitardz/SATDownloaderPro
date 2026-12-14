@@ -17,7 +17,12 @@ from uuid import uuid4
 
 from database.repositories.request_facade import RequestFacade
 from models.entities import DownloadRequest
-from models.enums import DocumentType, DownloadStatus, RequestType
+from models.enums import (
+    DocumentType,
+    DownloadDirection,
+    DownloadStatus,
+    RequestType,
+)
 from sat.download_manager import DownloadManager
 from sat.download_response import DownloadResponseParser
 from sat.request_manager import DownloadParameters
@@ -446,10 +451,11 @@ class TestSatClientFlow(unittest.TestCase):
                 client.state = state
 
                 parameters = DownloadParameters(
-                    DocumentType.INGRESO,
-                    "2026-01-01",
-                    "2026-01-31",
-                    rfc_emisor="AAA010101AAA",
+                    rfc="AAA010101AAA",
+                    start=datetime.datetime(2026, 1, 1),
+                    end=datetime.datetime(2026, 1, 31, 23, 59, 59),
+                    direction=DownloadDirection.ISSUED,
+                    document_type=DocumentType.INGRESO,
                 )
 
                 request = client.request_download(

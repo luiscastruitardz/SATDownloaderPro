@@ -2,16 +2,17 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/authentication_response.py
-Versión    : 1.0.1
+Versión    : 2.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from html import unescape
+from datetime import datetime
+
+from sat import soap_xml
 
 
 @dataclass(slots=True)
@@ -21,80 +22,45 @@ class AuthenticationResponse:
     success: bool
     token: str = ""
     message: str = ""
+    expires_at: datetime | None = None
 
 
 class AuthenticationResponseParser:
-    """Procesa la respuesta XML del servicio de autenticación SAT."""
+    """Procesa la respuesta de Autentica: <AutenticaResult>TOKEN</...>."""
 
     def parse(self, xml_response: str) -> AuthenticationResponse:
-        """Extrae el token de una respuesta SOAP."""
+        if not xml_response or not xml_response.strip():
+            return AuthenticationResponse(success=False, message="Respuesta SOAP vacía.")
 
-        if not xml_response.strip():
+        root = soap_xml.parse(xml_response)
+
+        if root is None:
+            return AuthenticationResponse(success=False, message="Respuesta SOAP inválida.")
+
+        tokens = soap_xml.find_values(root, "AutenticaResult") or soap_xml.find_values(
+            root, "Token"
+        )
+
+        if not tokens:
+            fault = soap_xml.fault_message(xml_response)
             return AuthenticationResponse(
                 success=False,
-                message="Respuesta SOAP vacía.",
-            )
-
-        if not self._looks_like_xml(xml_response):
-            return AuthenticationResponse(
-                success=False,
-                message="Respuesta SOAP inválida.",
-            )
-
-        token = self._find_token(xml_response)
-
-        if token is None:
-            return AuthenticationResponse(
-                success=False,
-                message="No se encontró el token de autenticación.",
-            )
-
-        token = unescape(token.strip())
-
-        if not token:
-            return AuthenticationResponse(
-                success=False,
-                message="El token de autenticación está vacío.",
+                message=fault or "No se encontró el token de autenticación.",
             )
 
         return AuthenticationResponse(
             success=True,
-            token=token,
+            token=tokens[0],
             message="Autenticación correcta.",
+            expires_at=self._expires(soap_xml.find_values(root, "Expires")),
         )
 
-    def _looks_like_xml(self, xml_response: str) -> bool:
-        """Realiza una validación básica de estructura XML."""
+    @staticmethod
+    def _expires(values: list[str]) -> datetime | None:
+        if not values:
+            return None
 
-        value = xml_response.strip()
-
-        if not value.startswith("<"):
-            return False
-
-        if not value.endswith(">"):
-            return False
-
-        if "<" not in value or ">" not in value:
-            return False
-
-        return True
-
-    def _find_token(self, xml_response: str) -> str | None:
-        """Busca AutenticaResult o Token dentro de la respuesta."""
-
-        patterns = (
-            r"<(?:[\w.-]+:)?AutenticaResult\b[^>]*>(.*?)</(?:[\w.-]+:)?AutenticaResult>",
-            r"<(?:[\w.-]+:)?Token\b[^>]*>(.*?)</(?:[\w.-]+:)?Token>",
-        )
-
-        for pattern in patterns:
-            match = re.search(
-                pattern,
-                xml_response,
-                flags=re.IGNORECASE | re.DOTALL,
-            )
-
-            if match:
-                return match.group(1)
-
-        return None
+        try:
+            return datetime.fromisoformat(values[0].replace("Z", "+00:00"))
+        except ValueError:
+            return None

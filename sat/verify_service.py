@@ -9,6 +9,7 @@ Autor      : Luis Castruita
 
 from __future__ import annotations
 
+from sat.fiel import Fiel
 from sat.verify_client import VerifyClient
 from sat.verify_response import (
     VerifyResponse,
@@ -22,6 +23,11 @@ class SatVerifyService:
     def __init__(self) -> None:
         self._client = VerifyClient()
         self._parser = VerifyResponseParser()
+
+    def configure(self, fiel: Fiel) -> None:
+        """Asigna la e.firma con la que se firman las peticiones."""
+
+        self._client.configure(fiel)
 
     def build_request(
         self,

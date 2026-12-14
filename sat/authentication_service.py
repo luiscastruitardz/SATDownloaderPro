@@ -2,26 +2,38 @@
 ===============================================================================
 SAT Downloader Pro
 Archivo    : sat/authentication_service.py
-Versión    : 1.1.0
+Versión    : 2.0.0
 Autor      : Luis Castruita
 ===============================================================================
 """
 
 from __future__ import annotations
 
+from sat.authentication_client import AuthenticationClient
 from sat.authentication_response import (
     AuthenticationResponse,
     AuthenticationResponseParser,
 )
-from sat.soap_authenticator import SoapAuthenticator
+from sat.fiel import Fiel
 
 
 class AuthenticationService:
-    """Servicio de autenticación con el SAT."""
+    """Obtiene el token del SAT firmando con la e.firma."""
 
     def __init__(self) -> None:
-        self._authenticator = SoapAuthenticator()
+        self._client = AuthenticationClient()
         self._parser = AuthenticationResponseParser()
+
+    def configure(self, fiel: Fiel) -> None:
+        self._client.configure(fiel)
+
+    def build_request(self) -> str:
+        """Sobre SOAP firmado de Autentica."""
+
+        return self._client.build_envelope()
+
+    def send_request(self) -> str:
+        return self._client.send(self.build_request())
 
     def parse_response(
         self,
@@ -31,7 +43,10 @@ class AuthenticationService:
 
         return self._parser.parse(xml_response)
 
-    def authenticator(self) -> SoapAuthenticator:
-        """Devuelve el componente encargado de preparar la autenticación."""
+    def authenticate(self) -> AuthenticationResponse:
+        """Envía la autenticación y devuelve el resultado con el token."""
 
-        return self._authenticator
+        return self.parse_response(self.send_request())
+
+    def endpoint(self) -> str:
+        return self._client.endpoint()
