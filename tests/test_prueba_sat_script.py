@@ -78,7 +78,7 @@ def fake_sat(url: str, envelope: str, headers=None, timeout: int = 30) -> str:
             'xmlns="http://DescargaMasivaTerceros.sat.gob.mx">'
             '<VerificaSolicitudDescargaResult CodEstatus="5000" '
             'EstadoSolicitud="3" CodigoEstadoSolicitud="5000" NumeroCFDIs="1" '
-            'Mensaje="Solicitud Aceptada"><IdsPaquetes>REQ-123_01</IdsPaquetes>'
+            'Mensaje="Solicitud Aceptada"><IdsPaquetes>3B946E26-48E2-49D9-8153-262D40CC745B_01</IdsPaquetes>'
             "</VerificaSolicitudDescargaResult>"
             "</VerificaSolicitudDescargaResponse></s:Body></s:Envelope>"
         )
@@ -139,15 +139,15 @@ class TestPruebaSatScript(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("REQ-123", output)
 
-        code, output = self.run_script("verificar", "REQ-123")
+        code, output = self.run_script("verificar", "\u200b3b946e26-48e2-49d9-8153-262d40cc745b ")
         self.assertEqual(code, 0, output)
         self.assertIn("Terminada", output)
-        self.assertIn("REQ-123_01", output)
+        self.assertIn("3B946E26-48E2-49D9-8153-262D40CC745B_01", output)
 
-        code, output = self.run_script("descargar", "REQ-123_01")
+        code, output = self.run_script("descargar", "3B946E26-48E2-49D9-8153-262D40CC745B_01")
         self.assertEqual(code, 0, output)
         self.assertIn("metadata.txt", output)
-        self.assertTrue((self.script.OUTPUT / "REQ-123_01.zip").is_file())
+        self.assertTrue((self.script.OUTPUT / "3B946E26-48E2-49D9-8153-262D40CC745B_01.zip").is_file())
 
         for saved in self.script.OUTPUT.glob("*.xml"):
             self.assertNotIn("TOKEN-SECRETO", saved.read_text(encoding="utf-8"))
@@ -198,12 +198,27 @@ class TestPruebaSatScript(unittest.TestCase):
             redirect_stderr(output),
         ):
             code = self.script.main(
-                ["--cer", str(self.cer), "--key", str(self.key), "verificar", "REQ-1"]
+                ["--cer", str(self.cer), "--key", str(self.key), "verificar", "0190f0d5-d0c8-4740-be65-e22b1081e5c4"]
             )
 
         self.assertEqual(code, 0)
         self.assertIn("vuelva a verificar", output.getvalue())
         self.assertNotIn("Desconocido", output.getvalue())
+
+    def test_invalid_id_is_rejected(self) -> None:
+        code, output = self.run_script("verificar", "0190f0d5-d0c8")
+
+        self.assertEqual(code, 1)
+        self.assertIn("formato inválido", output)
+
+    def test_invisible_characters_are_removed(self) -> None:
+        code, output = self.run_script(
+            "verificar", "\u200b3b946e26-48e2-49d9-8153-262d40cc745b "
+        )
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("se limpiaron", output)
+        self.assertIn("IdSolicitud: 3b946e26-48e2-49d9-8153-262d40cc745b", output)
 
     def test_wrong_password(self) -> None:
         code, output = self.run_script("autenticar", password="mala")

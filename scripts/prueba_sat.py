@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import re
 import sys
 import zipfile
 from datetime import date, datetime, time, timedelta
@@ -151,7 +152,33 @@ def cmd_solicitar(fiel: Fiel, args: argparse.Namespace) -> None:
         print(f"  python scripts/prueba_sat.py --cer ... --key ... verificar {result.request_id}")
 
 
+_ID_PATTERN = re.compile(
+    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(_\d+)?$"
+)
+
+
+def _clean_id(value: str, label: str) -> str:
+    """Quita espacios y caracteres invisibles; valida el formato del SAT."""
+
+    cleaned = "".join(
+        char for char in value if char.isascii() and not char.isspace()
+    )
+
+    if not _ID_PATTERN.match(cleaned):
+        raise ValueError(
+            f"{label} con formato inválido: {cleaned!r}. "
+            "Cópielo de la salida del paso anterior."
+        )
+
+    if cleaned != value:
+        print(f"Aviso      : se limpiaron caracteres de más en el {label}.")
+
+    print(f"{label:<11}: {cleaned}")
+    return cleaned
+
+
 def cmd_verificar(fiel: Fiel, args: argparse.Namespace) -> None:
+    args.id_solicitud = _clean_id(args.id_solicitud, "IdSolicitud")
     token = _authenticate(fiel)
 
     service = SatVerifyService()
@@ -188,6 +215,7 @@ def cmd_verificar(fiel: Fiel, args: argparse.Namespace) -> None:
 
 
 def cmd_descargar(fiel: Fiel, args: argparse.Namespace) -> None:
+    args.id_paquete = _clean_id(args.id_paquete, "IdPaquete")
     token = _authenticate(fiel)
 
     service = SatDownloadService()
