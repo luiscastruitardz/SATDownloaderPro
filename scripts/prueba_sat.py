@@ -162,6 +162,16 @@ def cmd_verificar(fiel: Fiel, args: argparse.Namespace) -> None:
     result = service.parse_response(response)
 
     print(f"Código     : {result.status_code} {result.message}")
+
+    if not result.success:
+        print(f"Respuesta  : {saved}")
+        print(
+            "\nEl SAT no pudo consultar la solicitud (error de su lado). "
+            "Suele ser temporal: vuelva a verificar en unos minutos con el "
+            "mismo IdSolicitud. La solicitud no se pierde."
+        )
+        return
+
     print(f"Estado     : {result.status_text}")
     print(f"CFDI       : {result.number_of_cfdis}")
     print(f"Respuesta  : {saved}")

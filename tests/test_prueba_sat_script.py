@@ -176,6 +176,35 @@ class TestPruebaSatScript(unittest.TestCase):
         self.assertEqual(code, 1)
         ask.assert_not_called()
 
+    def test_verify_sat_error_is_explained(self) -> None:
+        def sat_404(url, envelope, headers=None, timeout=30):
+            if url == endpoints.VERIFY_URL:
+                return (
+                    '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+                    '<s:Body><VerificaSolicitudDescargaResponse '
+                    'xmlns="http://DescargaMasivaTerceros.sat.gob.mx">'
+                    '<VerificaSolicitudDescargaResult CodEstatus="404" '
+                    'EstadoSolicitud="0" NumeroCFDIs="0" Mensaje="Error no controlado."/>'
+                    "</VerificaSolicitudDescargaResponse></s:Body></s:Envelope>"
+                )
+            return fake_sat(url, envelope, headers, timeout)
+
+        output = io.StringIO()
+
+        with (
+            mock.patch("getpass.getpass", return_value=PASSWORD),
+            mock.patch.object(SoapClient, "post", side_effect=sat_404),
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            code = self.script.main(
+                ["--cer", str(self.cer), "--key", str(self.key), "verificar", "REQ-1"]
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("vuelva a verificar", output.getvalue())
+        self.assertNotIn("Desconocido", output.getvalue())
+
     def test_wrong_password(self) -> None:
         code, output = self.run_script("autenticar", password="mala")
 
