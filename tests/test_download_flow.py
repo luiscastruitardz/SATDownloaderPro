@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
@@ -210,6 +211,17 @@ class DownloadFlowTests(unittest.TestCase):
         self._requested()
         self.assertEqual(self.flow.process_due(), [])
         self.assertEqual([c for c in self.gateway.calls if c[0] == "verify"], [])
+
+    def test_requests_of_another_company_are_left_to_its_own_efirma(self):
+        stored = self._requested()
+        other = replace(stored, request_id="otra-empresa-1", rfc="CIG170717P5A", fingerprint="otra")
+        self.store.add_request(other)
+        self.clock.value += timedelta(minutes=3)
+
+        due = [item.request_id for item in self.flow.due_requests()]
+
+        self.assertEqual(due, [stored.request_id])
+        self.assertNotIn(other.request_id, due)
 
     def test_transient_404_keeps_request_alive_and_backs_off(self):
         stored = self._requested()

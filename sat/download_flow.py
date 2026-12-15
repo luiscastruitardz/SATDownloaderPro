@@ -208,11 +208,19 @@ class DownloadFlow:
     # 2. Verificar y descargar lo que toque
     # ------------------------------------------------------------------
 
+    def _own_open_requests(self) -> list[StoredRequest]:
+        """
+        Solo las solicitudes del RFC de esta e.firma: las de otra empresa
+        las atiende el flujo con la e.firma de esa empresa.
+        """
+
+        return [item for item in self.store.open_requests() if item.rfc == self.gateway.rfc]
+
     def due_requests(self) -> list[StoredRequest]:
         now = self._now()
         return [
             item
-            for item in self.store.open_requests()
+            for item in self._own_open_requests()
             if item.next_check_at is None or item.next_check_at <= now
         ]
 
@@ -221,7 +229,7 @@ class DownloadFlow:
 
         times = [
             item.next_check_at or self._now()
-            for item in self.store.open_requests()
+            for item in self._own_open_requests()
         ]
         return min(times) if times else None
 

@@ -27,8 +27,6 @@ import argparse
 import getpass
 import io
 import json
-import os
-import subprocess
 import sys
 import time as clock
 from contextlib import redirect_stderr, redirect_stdout
@@ -58,6 +56,8 @@ from sat.sat_gateway import SatAuthenticationError, SatGateway  # noqa: E402
 from sat.soap_client import SatServiceError  # noqa: E402
 from sat.xml_organizer import XmlOrganizer  # noqa: E402
 from shared.paths import Paths  # noqa: E402
+from core import scheduled_task  # noqa: E402
+from core.workspace import BusyError, Workspace  # noqa: E402
 
 DEFAULT_FOLDER = Paths.DOWNLOADS / "DescargaMasiva"
 PACKAGES_FOLDER = Paths.DOWNLOADS / "paquetes"
@@ -66,7 +66,7 @@ LOCK_FILE = Paths.DATA / "descarga.lock"
 LOG_FILE = Paths.LOGS / "descarga_programada.log"
 CONFIG_KEY = "carpeta_cfdi"
 SCHEDULE_KEY = "programacion"
-TASK_NAME = "SATDownloaderPro - Descarga diaria"
+TASK_NAME = scheduled_task.TASK_NAME
 
 # La corrida programada deja de esperar al SAT a esta hora; lo pendiente
 # se retoma en la corrida del día siguiente.
@@ -79,52 +79,38 @@ _DEFAULT_CER = str(Paths.CERTIFICATES / "firma.cer")
 _DEFAULT_KEY = str(Paths.CERTIFICATES / "firma.key")
 
 
-class _Lock:
-    """Evita que dos corridas atiendan las mismas solicitudes a la vez."""
+def _workspace() -> Workspace:
+    """Se arma en cada llamada para respetar las rutas de este módulo."""
 
-    def __enter__(self) -> "_Lock":
-        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    return Workspace(
+        database_file=Paths.DATABASE_FILE,
+        config_file=Paths.CONFIG_FILE,
+        credentials_file=CREDENTIALS_FILE,
+        lock_file=LOCK_FILE,
+        log_file=LOG_FILE,
+        packages_dir=PACKAGES_FOLDER,
+        default_cfdi_dir=DEFAULT_FOLDER,
+    )
 
-        if LOCK_FILE.exists():
-            age = datetime.now() - datetime.fromtimestamp(LOCK_FILE.stat().st_mtime)
-            if age < timedelta(hours=STALE_LOCK_HOURS):
-                raise ValueError(
-                    "Ya hay otra descarga trabajando; espere a que termine."
-                )
-            LOCK_FILE.unlink(missing_ok=True)
 
-        try:
-            handle = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError as error:
-            raise ValueError("Ya hay otra descarga trabajando; espere a que termine.") from error
+def _Lock():
+    return _workspace().lock()
 
-        os.write(handle, str(os.getpid()).encode("ascii"))
-        os.close(handle)
-        return self
-
-    def __exit__(self, *exc) -> None:
-        LOCK_FILE.unlink(missing_ok=True)
 
 # Nunca esperar más de esto entre dos consultas al SAT.
 MAX_SLEEP_SECONDS = 60 * 60
 
 
 def _read_config() -> dict:
-    try:
-        return json.loads(Paths.CONFIG_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    return _workspace().read_config()
 
 
 def _write_config(config: dict) -> None:
-    Paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    Paths.CONFIG_FILE.write_text(
-        json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    _workspace().write_config(config)
 
 
-def _credentials() -> CredentialStore:
-    return CredentialStore(CREDENTIALS_FILE)
+def _credentials():
+    return _workspace().credentials()
 
 
 def _fiel(args: argparse.Namespace):
@@ -155,22 +141,15 @@ def _fiel(args: argparse.Namespace):
 
 
 def cfdi_folder() -> Path:
-    value = _read_config().get(CONFIG_KEY)
-    return Path(value) if value else DEFAULT_FOLDER
+    return _workspace().cfdi_folder
 
 
 def _open_store() -> DownloadStore:
-    return DownloadStore(Paths.DATABASE_FILE)
+    return _workspace().open_store()
 
 
 def _flow(args: argparse.Namespace, store: DownloadStore, fiel=None) -> DownloadFlow:
-    fiel = fiel or _fiel(args)
-    return DownloadFlow(
-        gateway=SatGateway(fiel),
-        store=store,
-        organizer=XmlOrganizer(cfdi_folder()),
-        packages_dir=PACKAGES_FOLDER,
-    )
+    return _workspace().flow(store, fiel or _fiel(args))
 
 
 # ----------------------------------------------------------------------
@@ -396,57 +375,11 @@ def cmd_efirmas(args: argparse.Namespace) -> None:
 
 
 def _schedule_settings() -> ScheduleSettings | None:
-    data = _read_config().get(SCHEDULE_KEY)
-    return ScheduleSettings.from_dict(data) if data else None
-
-
-def _ps_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _task_script(hour: str) -> str:
-    """Instrucciones de PowerShell que registran la tarea diaria."""
-
-    executable = Path(sys.executable)
-    windowless = executable.with_name("pythonw.exe")
-    if windowless.is_file():
-        executable = windowless
-
-    script = Path(__file__).resolve()
-    argument = f'"{script}" programada'
-
-    return "; ".join(
-        (
-            "$ErrorActionPreference = 'Stop'",
-            "$accion = New-ScheduledTaskAction"
-            f" -Execute {_ps_quote(str(executable))}"
-            f" -Argument {_ps_quote(argument)}"
-            f" -WorkingDirectory {_ps_quote(str(ROOT))}",
-            f"$hora = New-ScheduledTaskTrigger -Daily -At {_ps_quote(hour)}",
-            "$ajustes = New-ScheduledTaskSettingsSet -StartWhenAvailable"
-            " -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries"
-            " -MultipleInstances IgnoreNew"
-            " -ExecutionTimeLimit (New-TimeSpan -Hours 13)",
-            f"Register-ScheduledTask -TaskName {_ps_quote(TASK_NAME)}"
-            " -Action $accion -Trigger $hora -Settings $ajustes"
-            " -Description 'Descarga diaria de XML del SAT (SATDownloaderPro)'"
-            " -Force | Out-Null",
-        )
-    )
+    return _workspace().schedule_settings()
 
 
 def _powershell(command: str) -> None:
-    completed = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip().splitlines()
-        raise ValueError(
-            "Windows no aceptó la tarea programada: "
-            + (detail[0] if detail else f"código {completed.returncode}")
-        )
+    scheduled_task.run_powershell(command)
 
 
 def cmd_programar(args: argparse.Namespace) -> None:
@@ -480,7 +413,7 @@ def cmd_programar(args: argparse.Namespace) -> None:
     config[SCHEDULE_KEY] = settings.to_dict()
     _write_config(config)
 
-    _powershell(_task_script(settings.hour))
+    _powershell(scheduled_task.task_script(settings.hour))
 
     print(f"Descarga programada todos los días a las {settings.hour} para {rfc}.")
     print(f"  Diario     : los últimos {settings.lookback_days} días (hasta ayer)")
@@ -496,7 +429,7 @@ def cmd_programar(args: argparse.Namespace) -> None:
 
 def cmd_desprogramar(args: argparse.Namespace) -> None:
     _powershell(
-        f"Unregister-ScheduledTask -TaskName {_ps_quote(TASK_NAME)} -Confirm:$false"
+        f"Unregister-ScheduledTask -TaskName {scheduled_task.ps_quote(TASK_NAME)} -Confirm:$false"
     )
 
     config = _read_config()
@@ -756,6 +689,8 @@ def main(argv: list[str] | None = None) -> int:
         SatRejectedError,
         SatServiceError,
         CredentialError,
+        BusyError,
+        scheduled_task.TaskError,
         ValueError,
     ) as error:
         print(f"\nERROR: {error}", file=sys.stderr)
