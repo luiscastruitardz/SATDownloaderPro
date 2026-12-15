@@ -180,7 +180,7 @@ def read_payment_rows(content: bytes, file_name: str) -> list[dict] | None:
         "Serie": _get(root, "Serie"),
         "Folio": _get(root, "Folio"),
         "Total": _decimal(_get(root, "Total")),
-        "UUID": _get(stamps[0], "UUID").upper() if stamps else "",
+        "UUID": _get(stamps[0], "UUID") if stamps else "",
         "Monto total": total_payments,
     }
 
@@ -223,7 +223,7 @@ def read_payment_rows(content: bytes, file_name: str) -> list[dict] | None:
                     "ImpSaldoAnt": _decimal(_get(document, "ImpSaldoAnt")),
                     "Parcialidad": int(installment) if installment.isdigit() else installment or None,
                     "MonedaDR": _get(document, "MonedaDR"),
-                    "idDocumento": _get(document, "IdDocumento").upper(),
+                    "idDocumento": _get(document, "IdDocumento"),
                 }
             )
 
@@ -259,7 +259,7 @@ def collect_payments(
             continue
 
         # El mismo CFDI puede estar en dos carpetas: se cuenta una vez.
-        uuid = rows[0]["UUID"] if rows else ""
+        uuid = (rows[0]["UUID"] if rows else "").upper()
         if uuid and uuid in seen:
             result.repeated += 1
             continue

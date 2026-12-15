@@ -48,6 +48,7 @@ from sat.download_flow import (  # noqa: E402
 )
 from sat.fiel import FielError  # noqa: E402
 from reports import withholdings_excel  # noqa: E402
+from reports import issued_payments_excel  # noqa: E402
 from reports.payments_excel import collect_payments, write_excel  # noqa: E402
 from sat.credential_store import CredentialError, CredentialStore  # noqa: E402
 from sat.request_manager import DownloadParameters  # noqa: E402
@@ -268,8 +269,12 @@ def cmd_excel_pagos(args: argparse.Namespace) -> None:
         if number == total or number % 500 == 0:
             print(f"  {number} de {total} XML")
 
-    result = collect_payments(folder, args.desde, args.hasta, progress)
-    write_excel(result, output)
+    if args.emitidos:
+        result = issued_payments_excel.collect_issued_payments(folder, args.desde, args.hasta, progress)
+        issued_payments_excel.write_excel(result, output)
+    else:
+        result = collect_payments(folder, args.desde, args.hasta, progress)
+        write_excel(result, output)
 
     print(f"\nXML leídos              : {result.xml_count}")
     print(f"Complementos de pago    : {result.payment_files}")
@@ -654,6 +659,11 @@ def build_parser() -> argparse.ArgumentParser:
     payments.add_argument("--salida", help="Archivo .xlsx o carpeta donde dejarlo")
     payments.add_argument("--desde", type=_date, help="Fecha de emisión desde dd/mm/aaaa")
     payments.add_argument("--hasta", type=_date, help="Fecha de emisión hasta dd/mm/aaaa")
+    payments.add_argument(
+        "--emitidos",
+        action="store_true",
+        help="Estructura de emitidos: con desglose de IVA y retenciones por factura",
+    )
 
     return parser
 

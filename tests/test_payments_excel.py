@@ -73,13 +73,13 @@ class ReadPaymentRowsTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 2)
         first, second = rows
-        self.assertEqual(first["UUID"], UUID_P)
+        self.assertEqual(first["UUID"], UUID_P.lower())  # tal como viene en el XML
         self.assertEqual(first["Total"], Decimal("0"))
         self.assertEqual(first["Monto total"], Decimal("1740.00"))
         self.assertEqual(first["Régimen Fiscal Emisor"], "601")
         self.assertEqual(first["Fecha Emisión"], datetime(2026, 12, 8, 11, 30))
         self.assertEqual(first["FechaPago"], date(2026, 12, 5))
-        self.assertEqual(first["idDocumento"], DOC_1)
+        self.assertEqual(first["idDocumento"], DOC_1.lower())  # tal como viene en el XML
         self.assertEqual(first["Serie2"], "A")
         self.assertEqual(first["Folio3"], "100")
         self.assertEqual(second["Parcialidad"], 2)
