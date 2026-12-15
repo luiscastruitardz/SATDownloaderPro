@@ -24,7 +24,10 @@ Uso (desde la carpeta del proyecto):
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
+import subprocess
 import sys
 import time as clock
 from datetime import date, datetime, time, timedelta
@@ -44,7 +47,9 @@ from sat.download_flow import (  # noqa: E402
     SatRejectedError,
 )
 from sat.fiel import FielError  # noqa: E402
+from sat.credential_store import CredentialError, CredentialStore  # noqa: E402
 from sat.request_manager import DownloadParameters  # noqa: E402
+from sat.schedule import ScheduleSettings, plan  # noqa: E402
 from sat.sat_gateway import SatAuthenticationError, SatGateway  # noqa: E402
 from sat.soap_client import SatServiceError  # noqa: E402
 from sat.xml_organizer import XmlOrganizer  # noqa: E402
@@ -52,7 +57,49 @@ from shared.paths import Paths  # noqa: E402
 
 DEFAULT_FOLDER = Paths.DOWNLOADS / "DescargaMasiva"
 PACKAGES_FOLDER = Paths.DOWNLOADS / "paquetes"
+CREDENTIALS_FILE = Paths.DATA / "efirmas.json"
+LOCK_FILE = Paths.DATA / "descarga.lock"
+LOG_FILE = Paths.LOGS / "descarga_programada.log"
 CONFIG_KEY = "carpeta_cfdi"
+SCHEDULE_KEY = "programacion"
+TASK_NAME = "SATDownloaderPro - Descarga diaria"
+
+# La corrida programada deja de esperar al SAT a esta hora; lo pendiente
+# se retoma en la corrida del día siguiente.
+SCHEDULED_DEADLINE_HOUR = 21
+
+# Un candado más viejo que esto es de una corrida que terminó mal.
+STALE_LOCK_HOURS = 14
+
+_DEFAULT_CER = str(Paths.CERTIFICATES / "firma.cer")
+_DEFAULT_KEY = str(Paths.CERTIFICATES / "firma.key")
+
+
+class _Lock:
+    """Evita que dos corridas atiendan las mismas solicitudes a la vez."""
+
+    def __enter__(self) -> "_Lock":
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+        if LOCK_FILE.exists():
+            age = datetime.now() - datetime.fromtimestamp(LOCK_FILE.stat().st_mtime)
+            if age < timedelta(hours=STALE_LOCK_HOURS):
+                raise ValueError(
+                    "Ya hay otra descarga trabajando; espere a que termine."
+                )
+            LOCK_FILE.unlink(missing_ok=True)
+
+        try:
+            handle = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as error:
+            raise ValueError("Ya hay otra descarga trabajando; espere a que termine.") from error
+
+        os.write(handle, str(os.getpid()).encode("ascii"))
+        os.close(handle)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        LOCK_FILE.unlink(missing_ok=True)
 
 # Nunca esperar más de esto entre dos consultas al SAT.
 MAX_SLEEP_SECONDS = 60 * 60
@@ -65,6 +112,44 @@ def _read_config() -> dict:
         return {}
 
 
+def _write_config(config: dict) -> None:
+    Paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    Paths.CONFIG_FILE.write_text(
+        json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _credentials() -> CredentialStore:
+    return CredentialStore(CREDENTIALS_FILE)
+
+
+def _fiel(args: argparse.Namespace):
+    """
+    Usa la e.firma guardada si existe (sin pedir contraseña); si no, la
+    pide como siempre.
+    """
+
+    saved = _credentials().list()
+    explicit = args.cer != _DEFAULT_CER or args.key != _DEFAULT_KEY
+
+    if saved and not explicit:
+        if args.rfc:
+            rfc = args.rfc.upper()
+        elif len(saved) == 1:
+            rfc = saved[0].rfc
+        else:
+            raise ValueError(
+                "Hay varias e.firmas guardadas; indique cuál con --rfc "
+                + ", ".join(item.rfc for item in saved)
+            )
+
+        fiel = _credentials().load(rfc)
+        print(f"e.firma de : {fiel.name} ({fiel.rfc}), guardada")
+        return fiel
+
+    return _load_fiel(args)
+
+
 def cfdi_folder() -> Path:
     value = _read_config().get(CONFIG_KEY)
     return Path(value) if value else DEFAULT_FOLDER
@@ -74,8 +159,8 @@ def _open_store() -> DownloadStore:
     return DownloadStore(Paths.DATABASE_FILE)
 
 
-def _flow(args: argparse.Namespace, store: DownloadStore) -> DownloadFlow:
-    fiel = _load_fiel(args)
+def _flow(args: argparse.Namespace, store: DownloadStore, fiel=None) -> DownloadFlow:
+    fiel = fiel or _fiel(args)
     return DownloadFlow(
         gateway=SatGateway(fiel),
         store=store,
@@ -96,10 +181,7 @@ def cmd_carpeta(args: argparse.Namespace) -> None:
 
         config = _read_config()
         config[CONFIG_KEY] = str(folder)
-        Paths.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        Paths.CONFIG_FILE.write_text(
-            json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _write_config(config)
 
     print(f"Los XML se guardan en: {cfdi_folder()}")
 
@@ -148,11 +230,12 @@ def cmd_procesar(args: argparse.Namespace) -> None:
 
         flow = _flow(args, store)
 
-        if args.esperar:
-            _wait(flow)
-        else:
-            _run_once(flow)
-            _print_next(flow)
+        with _Lock():
+            if args.esperar:
+                _wait(flow)
+            else:
+                _run_once(flow)
+                _print_next(flow)
 
 
 def cmd_estado(args: argparse.Namespace) -> None:
@@ -206,7 +289,7 @@ def _print_next(flow: DownloadFlow) -> None:
         print(f"\nSiguiente consulta: {next_at:%d/%m/%Y %H:%M}")
 
 
-def _wait(flow: DownloadFlow) -> None:
+def _wait(flow: DownloadFlow, until: datetime | None = None) -> None:
     print("\nVerificando con el SAT. Puede cerrar con Ctrl+C; lo pendiente queda registrado.")
 
     try:
@@ -216,6 +299,13 @@ def _wait(flow: DownloadFlow) -> None:
 
             if next_at is None:
                 print("\nTerminado: no quedan solicitudes pendientes.")
+                return
+
+            if until is not None and next_at > until:
+                print(
+                    f"\nSe deja de esperar a las {until:%H:%M}; lo pendiente "
+                    "se retoma en la siguiente corrida."
+                )
                 return
 
             seconds = (next_at - datetime.now()).total_seconds()
@@ -234,14 +324,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--cer",
-        default=str(Paths.CERTIFICATES / "firma.cer"),
+        default=_DEFAULT_CER,
         help="Archivo .cer de la e.firma (por defecto certificados\\firma.cer)",
     )
     parser.add_argument(
         "--key",
-        default=str(Paths.CERTIFICATES / "firma.key"),
+        default=_DEFAULT_KEY,
         help="Archivo .key de la e.firma (por defecto certificados\\firma.key)",
     )
+    parser.add_argument("--rfc", help="Empresa a usar si hay varias e.firmas guardadas")
 
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -291,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         SatAuthenticationError,
         SatRejectedError,
         SatServiceError,
+        CredentialError,
         ValueError,
     ) as error:
         print(f"\nERROR: {error}", file=sys.stderr)

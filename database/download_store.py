@@ -226,6 +226,21 @@ class DownloadStore:
         ).fetchone()
         return int(row[0])
 
+    def latest_end(
+        self,
+        rfc: str,
+        direction: DownloadDirection,
+        request_type: RequestType,
+    ) -> datetime | None:
+        """Fin del periodo más reciente que el SAT aceptó para este tipo."""
+
+        row = self._connection.execute(
+            "SELECT MAX(end_at) FROM sat_requests "
+            "WHERE rfc = ? AND direction = ? AND request_type = ?",
+            (rfc, direction.value, request_type.value),
+        ).fetchone()
+        return _date(row[0])
+
     def update_request(self, request_id: str, **fields) -> None:
         unknown = set(fields) - set(_REQUEST_COLUMNS)
         if unknown or not fields:

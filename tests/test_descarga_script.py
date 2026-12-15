@@ -43,6 +43,8 @@ class TestDescargaScript(unittest.TestCase):
         self.script = load_script()
         self.script.DEFAULT_FOLDER = self.folder / "DescargaMasiva"
         self.script.PACKAGES_FOLDER = self.folder / "paquetes"
+        self.script.CREDENTIALS_FILE = self.folder / "efirmas.json"
+        self.script.LOCK_FILE = self.folder / "descarga.lock"
 
         patches = [
             mock.patch.object(Paths, "DATABASE_FILE", self.folder / "prueba.db"),
