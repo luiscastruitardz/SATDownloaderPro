@@ -32,6 +32,7 @@ from typing import Callable
 import requests
 from lxml import html as lxml_html
 from requests.adapters import HTTPAdapter
+from urllib.parse import urljoin, urlsplit
 
 from models.enums import DownloadDirection
 
@@ -49,7 +50,7 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101
 # El portal muestra como máximo 500 renglones por consulta.
 MAX_ROWS = 500
 
-TIMEOUT = 60
+TIMEOUT = (15, 45)  # conectar, esperar respuesta
 
 CAPTIONS = {
     "uuid": "Folio Fiscal",
@@ -341,8 +342,11 @@ def new_session() -> requests.Session:
 class PortalClient:
     def __init__(self, session: requests.Session | None = None) -> None:
         self.session = session or new_session()
+        self.current_url = LOGIN
         self.rfc = ""
         self.logged_in = False
+        self.trace: Callable[[str], None] = lambda _: None
+        """Recibe cada paso (sin contraseñas) para mostrarlo en Avance."""
 
     # -- encabezados --------------------------------------------------------
 
@@ -365,16 +369,28 @@ class PortalClient:
             headers["X-Requested-With"] = "XMLHttpRequest"
         return headers
 
+    def _step(self, method: str, url: str, response) -> None:
+        where = urlsplit(getattr(response, "url", "") or url)
+        size = len(getattr(response, "content", b"") or b"")
+        self.trace(
+            f"  {method} {urlsplit(url).netloc}{urlsplit(url).path} → "
+            f"{getattr(response, 'status_code', 200)} {where.netloc}{where.path} ({size // 1024} KB)"
+        )
+
     def _get(self, url: str, **headers) -> str:
         response = self.session.get(url, headers=self._headers(**headers), timeout=TIMEOUT)
+        self._step("GET", url, response)
         response.raise_for_status()
+        self.current_url = getattr(response, "url", "") or url
         return response.text
 
     def _post(self, url: str, data: dict, **headers) -> str:
         response = self.session.post(
             url, data=data, headers=self._headers(post=True, **headers), timeout=TIMEOUT
         )
+        self._step("POST", url, response)
         response.raise_for_status()
+        self.current_url = getattr(response, "url", "") or url
         return response.text
 
     # -- entrar y salir -----------------------------------------------------
@@ -408,26 +424,34 @@ class PortalClient:
                 "(el captcha distingue mayúsculas y cambia en cada intento)."
             )
 
-        self._enter_portal(rfc)
+        self._enter_portal(rfc, body)
         self.rfc = rfc
         self.logged_in = True
 
-    def _enter_portal(self, rfc: str) -> None:
+    def _enter_portal(self, rfc: str, page: str) -> None:
         marker = f"RFC Autenticado: {rfc}"
-        page = self._get(PORTAL)
 
-        # Después de la entrada el SAT encadena formularios que el navegador
-        # envía solo; se envían hasta llegar al portal.
-        for _ in range(4):
+        # Después de la entrada el SAT encadena páginas con un formulario que
+        # el navegador envía solo; cada uno se manda a la dirección que indica.
+        opened_portal = False
+        for _ in range(8):
             if marker in page:
                 return
+            forms = _document(page).xpath("//form")
             values = form_inputs(page)
-            if not values:
+            if forms and values:
+                action = forms[0].get("action") or self.current_url
+                page = self._post(urljoin(self.current_url, action), values)
+            elif not opened_portal:
+                opened_portal = True
+                page = self._get(PORTAL)
+            else:
                 break
-            page = self._post(PORTAL, values)
 
         if marker not in page:
-            raise PortalLoginError("No se pudo abrir el portal con ese RFC. Intente entrar de nuevo.")
+            raise PortalLoginError(
+                "No se pudo abrir el portal con ese RFC; vea los pasos en Avance e intente de nuevo."
+            )
 
     def logout(self) -> None:
         if self.logged_in:

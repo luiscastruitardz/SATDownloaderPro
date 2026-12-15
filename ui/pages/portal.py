@@ -377,6 +377,7 @@ class PortalPage(QWidget):
         self._log(f"Entrando al portal como {rfc}…")
 
         def work() -> None:
+            client.trace = self._progress.message.emit
             client.login(rfc, ciec, answer)
 
         def done(_) -> None:
