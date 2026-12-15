@@ -296,8 +296,8 @@ def _company_rfc(args: argparse.Namespace) -> str:
         return saved[0].rfc
 
     settings = _schedule_settings()
-    if settings is not None:
-        return settings.rfc
+    if settings is not None and len(settings.rfcs) == 1:
+        return settings.rfcs[0]
 
     raise ValueError("Indique la empresa con --rfc (por ejemplo --rfc CLA240930JS9).")
 
@@ -388,26 +388,26 @@ def _powershell(command: str) -> None:
 
 
 def cmd_programar(args: argparse.Namespace) -> None:
-    saved = _credentials().list()
+    saved = {item.rfc: item for item in _credentials().list()}
 
-    if args.rfc:
-        rfc = args.rfc.upper()
-    elif len(saved) == 1:
-        rfc = saved[0].rfc
-    elif not saved:
+    if not saved:
         raise ValueError(
             "Primero guarde la e.firma: python scripts/descarga.py guardar-efirma"
         )
-    else:
-        raise ValueError(
-            "Indique la empresa con --rfc: " + ", ".join(item.rfc for item in saved)
-        )
 
-    if rfc not in {item.rfc for item in saved}:
-        raise ValueError(f"No hay e.firma guardada de {rfc}.")
+    if args.empresas:
+        rfcs = [rfc.strip().upper() for rfc in args.empresas.split(",") if rfc.strip()]
+    elif args.rfc:
+        rfcs = [args.rfc.strip().upper()]
+    else:
+        rfcs = sorted(saved)
+
+    missing = [rfc for rfc in rfcs if rfc not in saved]
+    if missing:
+        raise ValueError(f"No hay e.firma guardada de: {', '.join(missing)}.")
 
     settings = ScheduleSettings(
-        rfc=rfc,
+        rfcs=rfcs,
         hour=args.hora,
         lookback_days=args.dias,
         sweep_day=args.dia_repaso,
@@ -420,7 +420,9 @@ def cmd_programar(args: argparse.Namespace) -> None:
 
     _powershell(scheduled_task.task_script(settings.hour))
 
-    print(f"Descarga programada todos los días a las {settings.hour} para {rfc}.")
+    print(f"Descarga programada todos los días a las {settings.hour}.")
+    for rfc in rfcs:
+        print(f"  Empresa    : {rfc}  {saved[rfc].name}")
     print(f"  Diario     : los últimos {settings.lookback_days} días (hasta ayer)")
     print(f"  Repaso     : desde el día {settings.sweep_day}, el mes anterior completo")
     print("  Qué baja   : XML Recibidos")
@@ -494,36 +496,53 @@ def _scheduled_run(today: date) -> None:
             "python scripts/descarga.py programar"
         )
 
-    fiel = _credentials().load(settings.rfc)
-    days_left = (fiel.valid_until.date() - today).days
-    if days_left <= 30:
-        print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
-
     with _Lock(), _open_store() as store:
-        flow = _flow(args=None, store=store, fiel=fiel)
+        flows = []
 
-        last_end = {
-            (direction, kind): store.latest_end(
-                settings.rfc, DownloadDirection(direction), RequestType(kind)
-            )
-            for direction, kind in settings.kinds
-        }
-
-        for planned in plan(settings, today, last_end):
-            if flow.uses_left(planned.parameters) < 2:
-                print(f"{planned.reason}: ya se había pedido, se omite.")
+        for rfc in settings.rfcs:
+            print(f"\n== {rfc} ==")
+            try:
+                fiel = _credentials().load(rfc)
+            except (CredentialError, FielError) as error:
+                print(f"No se puede usar la e.firma de {rfc}: {error}")
                 continue
+
+            days_left = (fiel.valid_until.date() - today).days
+            if days_left <= 30:
+                print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
+
+            flow = _flow(args=None, store=store, fiel=fiel)
+            flows.append(flow)
+
+            last_end = {
+                (direction, kind): store.latest_end(
+                    rfc, DownloadDirection(direction), RequestType(kind)
+                )
+                for direction, kind in settings.kinds
+            }
 
             try:
-                stored = flow.request(planned.parameters)
-            except SatRejectedError as error:
-                print(f"{planned.reason}: {error}")
-                continue
+                for planned in plan(settings, rfc, today, last_end):
+                    if flow.uses_left(planned.parameters) < 2:
+                        print(f"{planned.reason}: ya se había pedido, se omite.")
+                        continue
 
-            print(f"{planned.reason}: aceptada ({stored.request_id}).")
+                    try:
+                        stored = flow.request(planned.parameters)
+                    except SatRejectedError as error:
+                        print(f"{planned.reason}: {error}")
+                        continue
+
+                    print(f"{planned.reason}: aceptada ({stored.request_id}).")
+            except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
+                # Lo pedido queda registrado; las demás empresas siguen.
+                print(f"Error con el SAT para {rfc}: {error}")
+
+        if not flows:
+            raise ValueError("Ninguna empresa de la descarga programada tiene e.firma utilizable.")
 
         deadline = datetime.combine(today, time(SCHEDULED_DEADLINE_HOUR, 0))
-        _wait(flow, until=deadline, quiet=True)
+        _wait(flows, until=deadline, quiet=True)
 
 
 # ----------------------------------------------------------------------
@@ -546,13 +565,26 @@ def _run_once(flow: DownloadFlow) -> None:
             print(f"         Guardados en {cfdi_folder()}")
 
 
+def _flows(flow) -> list[DownloadFlow]:
+    return flow if isinstance(flow, list) else [flow]
+
+
+def _next_due(flows: list[DownloadFlow]) -> datetime | None:
+    times = [moment for moment in (flow.next_due_at() for flow in flows) if moment]
+    return min(times) if times else None
+
+
 def _print_next(flow: DownloadFlow) -> None:
-    next_at = flow.next_due_at()
+    next_at = _next_due(_flows(flow))
     if next_at:
         print(f"\nSiguiente consulta: {next_at:%d/%m/%Y %H:%M}")
 
 
-def _wait(flow: DownloadFlow, until: datetime | None = None, quiet: bool = False) -> None:
+def _wait(flow, until: datetime | None = None, quiet: bool = False) -> None:
+    """Verifica hasta terminar; acepta un flujo o una lista (una por empresa)."""
+
+    flows = _flows(flow)
+
     if quiet:
         print("\nVerificando con el SAT.")
     else:
@@ -560,8 +592,16 @@ def _wait(flow: DownloadFlow, until: datetime | None = None, quiet: bool = False
 
     try:
         while True:
-            _run_once(flow)
-            next_at = flow.next_due_at()
+            for current in flows:
+                try:
+                    _run_once(current)
+                except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
+                    if len(flows) == 1:
+                        raise
+                    # Con varias empresas, la falla de una no detiene a las demás.
+                    print(f"Error con el SAT para {current.gateway.rfc}: {error}")
+
+            next_at = _next_due(flows)
 
             if next_at is None:
                 print("\nTerminado: no quedan solicitudes pendientes.")
@@ -641,6 +681,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     schedule = commands.add_parser("programar", help="Programar la descarga diaria")
     schedule.add_argument("--hora", default="09:00", help="HH:MM (por defecto 09:00)")
+    schedule.add_argument(
+        "--empresas",
+        help="RFC separados por coma (por defecto todas las e.firmas guardadas)",
+    )
     schedule.add_argument("--dias", type=int, default=3, help="Días hacia atrás (por defecto 3)")
     schedule.add_argument(
         "--dia-repaso", type=int, default=5,

@@ -99,6 +99,13 @@ class SchedulePage(QWidget):
         for field in (self.hour, self.days, self.sweep):
             field.setFixedWidth(200)
 
+        self.companies_box = QWidget()
+        self.companies_layout = QVBoxLayout(self.companies_box)
+        self.companies_layout.setContentsMargins(0, 0, 0, 0)
+        self.companies_layout.setSpacing(6)
+        self.company_boxes: dict[str, QCheckBox] = {}
+        form.addRow("Empresas", self.companies_box)
+
         kinds = QWidget()
         kinds_layout = QHBoxLayout(kinds)
         kinds_layout.setContentsMargins(0, 0, 0, 0)
@@ -157,16 +164,39 @@ class SchedulePage(QWidget):
     # ------------------------------------------------------------------
 
     def refresh(self) -> None:
-        settings = self.ctx.workspace.schedule_settings() or ScheduleSettings(rfc=self.ctx.rfc)
+        saved = self.ctx.companies()
+        settings = self.ctx.workspace.schedule_settings() or ScheduleSettings(
+            rfcs=[item.rfc for item in saved]
+        )
+        self._fill_companies(saved, settings.rfcs)
         hour, minute = (int(part) for part in settings.hour.split(":"))
         self.hour.setTime(QTime(hour, minute))
         self.days.setValue(settings.lookback_days)
         self.sweep.setValue(settings.sweep_day)
         for key, box in self.kind_boxes.items():
             box.setChecked(key in [tuple(k) for k in settings.kinds])
-        self.save_button.setEnabled(bool(self.ctx.rfc))
+        self.save_button.setEnabled(bool(saved))
         self._load_log()
         self._load_status()
+
+    def _fill_companies(self, saved, chosen: list[str]) -> None:
+        while self.companies_layout.count():
+            item = self.companies_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.company_boxes = {}
+
+        if not saved:
+            empty = QLabel("Agregue una e.firma en «Empresas y e.firma».")
+            empty.setObjectName("muted")
+            self.companies_layout.addWidget(empty)
+            return
+
+        for item in saved:
+            box = QCheckBox(f"{item.rfc}  ·  {item.name}")
+            box.setChecked(item.rfc in chosen)
+            self.companies_layout.addWidget(box)
+            self.company_boxes[item.rfc] = box
 
     def _load_status(self) -> None:
         settings = self.ctx.workspace.schedule_settings()
@@ -192,7 +222,8 @@ class SchedulePage(QWidget):
             running = status.state.lower() == "running"
             self.state.setText("Corriendo ahora" if running else f"Activa · {settings.hour}")
             self.state.setStyleSheet(f"font-size: 15pt; font-weight: 600; color: {theme.GREEN};")
-            lines = [f"Empresa: {settings.rfc}"]
+            label = "Empresa" if len(settings.rfcs) == 1 else "Empresas"
+            lines = [f"{label}: {', '.join(settings.rfcs)}"]
             if status.next_run:
                 lines.append(f"Próxima corrida: {logic.relative_day(status.next_run, now)}")
             if status.last_run:
@@ -223,8 +254,11 @@ class SchedulePage(QWidget):
         kinds = [key for key, box in self.kind_boxes.items() if box.isChecked()]
         if not kinds:
             raise ValueError("Marque al menos una cosa para bajar.")
+        rfcs = [rfc for rfc, box in self.company_boxes.items() if box.isChecked()]
+        if not rfcs:
+            raise ValueError("Marque al menos una empresa.")
         return ScheduleSettings(
-            rfc=self.ctx.rfc,
+            rfcs=rfcs,
             hour=self.hour.time().toString("HH:mm"),
             lookback_days=self.days.value(),
             sweep_day=self.sweep.value(),
@@ -247,7 +281,7 @@ class SchedulePage(QWidget):
 
         def done(_) -> None:
             self.window.toast.show_message(
-                f"Listo: todos los días a las {settings.hour} para {settings.rfc}.", "ok"
+                f"Listo: todos los días a las {settings.hour} para {', '.join(settings.rfcs)}.", "ok"
             )
             self.refresh()
 
