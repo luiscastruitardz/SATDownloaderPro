@@ -10,7 +10,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from database.download_store import DownloadStore
-from models.enums import DownloadDirection
+from models.enums import DocumentType, DownloadDirection
 from sat import portal_client as portal
 from sat.portal_client import PortalClient, PortalLoginError, PortalRow
 from sat.portal_download import day_ranges, download_period
@@ -25,10 +25,10 @@ LOGIN_PAGE = """<html><body><form>
 
 RESULTS = """<html><body><table id="ctl00_MainContent_tblResult">
 <tr><th>Acciones</th><th>Folio Fiscal</th><th>RFC Emisor</th><th>Nombre o Razón Social del Emisor</th>
-<th>RFC Receptor</th><th>Fecha de Emisión</th><th>Total</th><th>Estado del Comprobante</th></tr>
+<th>RFC Receptor</th><th>Fecha de Emisión</th><th>Total</th><th>Efecto del Comprobante</th><th>Estado del Comprobante</th></tr>
 <tr><td><span id="BtnDescarga" onclick="return AccionCfdi('RecuperaCfdi.aspx?Datos=abc','Recuperacion');"></span></td>
-<td>{a}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T10:20:30</td><td>$116.00</td><td>Vigente</td></tr>
-<tr><td></td><td>{b}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T11:00:00</td><td>$50.00</td><td>Cancelado</td></tr>
+<td>{a}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T10:20:30</td><td>$116.00</td><td>Ingreso</td><td>Vigente</td></tr>
+<tr><td></td><td>{b}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T11:00:00</td><td>$50.00</td><td>Nómina</td><td>Cancelado</td></tr>
 </table></body></html>""".format(a=UUID_A, b=UUID_B, rfc=RFC)
 
 
@@ -165,13 +165,27 @@ class DownloadPeriodTests(unittest.TestCase):
         self.organizer = XmlOrganizer(self.root / "DescargaMasiva")
         self.rows = portal.result_rows(RESULTS)
 
-    def run_download(self, client):
+    def run_download(self, client, **filters):
         return download_period(
             client, self.store, self.organizer, RFC,
             date(2026, 12, 15), date(2026, 12, 15),
             [DownloadDirection.RECEIVED, DownloadDirection.ISSUED],
             now=datetime(2026, 12, 15, 12, 0, 0),
+            **filters,
         )
+
+    def test_filter_by_type(self):
+        summary = self.run_download(FakeClient(self.rows), document_type=DocumentType.NOMINA)
+        self.assertEqual((summary.found, summary.new, summary.cancelled), (1, 0, 1))
+        summary = self.run_download(FakeClient(self.rows), document_type=DocumentType.INGRESO)
+        self.assertEqual((summary.found, summary.new), (1, 1))
+
+    def test_filter_by_counterpart_rfc(self):
+        client = FakeClient(self.rows)
+        summary = self.run_download(client, counterpart="AAA010101AAA")
+        self.assertEqual((summary.found, client.downloads), (0, []))
+        summary = self.run_download(FakeClient(self.rows), counterpart="eku9003173c9")
+        self.assertEqual(summary.found, 2)
 
     def test_xml_saved_in_the_usual_folder_and_cancelled_counted(self):
         client = FakeClient(self.rows)

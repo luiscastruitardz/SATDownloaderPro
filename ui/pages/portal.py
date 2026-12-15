@@ -37,6 +37,7 @@ from sat.portal_download import PortalSummary, download_period
 from sat.xml_organizer import XmlOrganizer
 from ui import logic, theme
 from ui.date_field import DateField
+from ui.filters import FilterRow
 from ui.widgets import Card, PageHeader, run_in_background
 
 PRESETS = ("Hoy", "Ayer", "Últimos 7 días")
@@ -211,6 +212,10 @@ class PortalPage(QWidget):
         row.addStretch()
         card.body.addLayout(row)
 
+        self.filters = FilterRow()
+        self.filters.changed.connect(self._update)
+        card.body.addWidget(self.filters)
+
         self.preview = QLabel()
         self.preview.setObjectName("muted")
         self.preview.setWordWrap(True)
@@ -321,8 +326,14 @@ class PortalPage(QWidget):
             text += "; hoy se consulta hasta la hora en que presione «Descargar»"
         if days > 31:
             text += ". Para periodos largos conviene WebService."
-        self.preview.setText(text + ".")
-        self.download_button.setEnabled(idle and logged and bool(self._directions()))
+        if self.filters.describe():
+            text += "; " + self.filters.describe()
+        problem = self.filters.problem()
+        self.preview.setText(problem or text + ".")
+        self.preview.setStyleSheet(f"color: {theme.RED};" if problem else "")
+        self.download_button.setEnabled(
+            idle and logged and bool(self._directions()) and not problem
+        )
         self.cancel_button.setVisible(self._busy)
 
     def _clear_captcha(self, text: str) -> None:
@@ -413,6 +424,8 @@ class PortalPage(QWidget):
     def _download(self) -> None:
         start, end = _pydate(self.start.date()), _pydate(self.end.date())
         directions = self._directions()
+        document_type = self.filters.document_type()
+        counterpart = self.filters.rfc()
         rfc = self.ctx.rfc
         workspace = self.ctx.workspace
         client = self.client
@@ -433,6 +446,8 @@ class PortalPage(QWidget):
                     directions,
                     progress=progress.message.emit,
                     cancelled=lambda: self._stop,
+                    document_type=document_type,
+                    counterpart=counterpart,
                 )
             finally:
                 store.close()

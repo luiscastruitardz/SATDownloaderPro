@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from models.enums import DownloadDirection, RequestType
+from models.enums import DocumentType, DownloadDirection, RequestType
 from sat.download_flow import SAT_LIFETIME_LIMIT, fingerprint
 from sat.request_manager import DownloadParameters, RequestManager
 
@@ -87,6 +87,8 @@ def build_requests(
     directions: list[DownloadDirection],
     request_type: RequestType,
     now: datetime | None = None,
+    document_type: DocumentType | None = None,
+    counterpart: str = "",
 ) -> list[DownloadParameters]:
     now = now or datetime.now()
     manager = RequestManager()
@@ -105,10 +107,37 @@ def build_requests(
                         end=end_at,
                         direction=direction,
                         request_type=request_type,
+                        document_type=document_type,
+                        counterparts=[counterpart] if counterpart else [],
                     )
                 )
             )
     return requests
+
+
+def saved_filters(text: str) -> tuple[DocumentType | None, list[str]]:
+    """Tipo y RFC de contraparte a partir del texto guardado de una solicitud."""
+
+    document_type, counterparts = None, []
+    for part in (text or "").split(";"):
+        part = part.strip()
+        if part.startswith("Tipo "):
+            try:
+                document_type = DocumentType(part[5:].strip())
+            except ValueError:
+                pass
+        elif part.startswith("RFC "):
+            counterparts = [item.strip() for item in part[4:].split(",") if item.strip()]
+    return document_type, counterparts
+
+
+TYPE_NAMES = {
+    DocumentType.INGRESO: "Ingreso",
+    DocumentType.EGRESO: "Egreso",
+    DocumentType.TRASLADO: "Traslado",
+    DocumentType.NOMINA: "Nómina",
+    DocumentType.PAGO: "Pago",
+}
 
 
 def uses_left(store, parameters: DownloadParameters) -> int:
@@ -121,12 +150,15 @@ def retry_parameters(stored) -> DownloadParameters:
     antes: el SAT la toma como solicitud nueva.
     """
 
+    document_type, counterparts = saved_filters(getattr(stored, "filters", ""))
     return DownloadParameters(
         rfc=stored.rfc,
         start=stored.start_at,
         end=stored.end_at - timedelta(seconds=1),
         direction=stored.direction,
         request_type=stored.request_type,
+        document_type=document_type,
+        counterparts=counterparts,
     )
 
 
@@ -228,4 +260,10 @@ def describe_request(stored) -> str:
         period = fmt_date(stored.start_at)
     else:
         period = f"{fmt_date(stored.start_at)} – {fmt_date(stored.end_at)}"
-    return f"{side} {kind} · {period}"
+    text = f"{side} {kind} · {period}"
+    document_type, counterparts = saved_filters(getattr(stored, "filters", ""))
+    if document_type:
+        text += f" · {TYPE_NAMES[document_type]}"
+    if counterparts:
+        text += f" · RFC {', '.join(counterparts)}"
+    return text

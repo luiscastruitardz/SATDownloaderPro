@@ -16,12 +16,13 @@ Descripción:
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Callable
 
 from database.download_store import DownloadStore, StoredCfdi
-from models.enums import DownloadDirection
+from models.enums import DocumentType, DownloadDirection
 from sat.portal_client import PortalClient, PortalError, PortalSessionExpired
 from sat.xml_organizer import XmlOrganizer
 
@@ -54,6 +55,32 @@ def day_ranges(start: date, end: date, now: datetime) -> list[tuple[datetime, da
     return ranges
 
 
+_EFFECT = {
+    DocumentType.INGRESO: "ingreso",
+    DocumentType.EGRESO: "egreso",
+    DocumentType.TRASLADO: "traslado",
+    DocumentType.NOMINA: "nomina",
+    DocumentType.PAGO: "pago",
+}
+
+
+def _plain(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.strip().lower())
+    return "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
+
+
+def matches(row, direction: DownloadDirection, document_type, counterpart: str) -> bool:
+    """¿El renglón del portal pasa los filtros de tipo y RFC de la contraparte?"""
+
+    if document_type is not None and _plain(row.effect) != _EFFECT[document_type]:
+        return False
+    if counterpart:
+        other = row.issuer_rfc if direction is DownloadDirection.RECEIVED else row.receiver_rfc
+        if other.strip().upper() != counterpart.strip().upper():
+            return False
+    return True
+
+
 def download_period(
     client: PortalClient,
     store: DownloadStore,
@@ -65,6 +92,8 @@ def download_period(
     progress: Callable[[str], None] = lambda _: None,
     cancelled: Callable[[], bool] = lambda: False,
     now: datetime | None = None,
+    document_type: DocumentType | None = None,
+    counterpart: str = "",
 ) -> PortalSummary:
     now = now or datetime.now()
     summary = PortalSummary()
@@ -76,6 +105,9 @@ def download_period(
                 return summary
             progress(f"Consultando {names[direction]} del {first:%d/%m/%Y}…")
             rows, capped = client.search_day(direction, first, last)
+            rows = [
+                row for row in rows if matches(row, direction, document_type, counterpart)
+            ]
             if capped:
                 summary.capped_days.append(f"{first:%d/%m/%Y}")
             summary.found += len(rows)
