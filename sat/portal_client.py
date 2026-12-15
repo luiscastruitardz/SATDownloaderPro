@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import base64
 import re
+import ssl
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Callable
 
 import requests
 from lxml import html as lxml_html
+from requests.adapters import HTTPAdapter
 
 from models.enums import DownloadDirection
 
@@ -306,9 +308,39 @@ def split_while_full(
 # ----------------------------------------------------------------------
 
 
+class SatTlsAdapter(HTTPAdapter):
+    """
+    El servidor de entrada del SAT (cfdiau.sat.gob.mx) todavía usa una llave
+    Diffie-Hellman corta que OpenSSL rechaza con su nivel de seguridad
+    normal ("DH_KEY_TOO_SMALL"). Solo para los sitios del SAT se baja ese
+    nivel a 1; el certificado y el nombre del servidor se siguen validando.
+    """
+
+    def _context(self) -> ssl.SSLContext:
+        context = ssl.create_default_context()
+        context.set_ciphers("DEFAULT:@SECLEVEL=1")
+        return context
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._context()
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._context()
+        return super().proxy_manager_for(*args, **kwargs)
+
+
+def new_session() -> requests.Session:
+    session = requests.Session()
+    adapter = SatTlsAdapter()
+    session.mount(f"https://{LOGIN_HOST}/", adapter)
+    session.mount(f"https://{PORTAL_HOST}/", adapter)
+    return session
+
+
 class PortalClient:
     def __init__(self, session: requests.Session | None = None) -> None:
-        self.session = session or requests.Session()
+        self.session = session or new_session()
         self.rfc = ""
         self.logged_in = False
 
