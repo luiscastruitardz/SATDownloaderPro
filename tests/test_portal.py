@@ -1,0 +1,210 @@
+"""Descarga masiva por el portal del SAT (sin conectarse al SAT)."""
+
+from __future__ import annotations
+
+import base64
+import os
+import tempfile
+import unittest
+from datetime import date, datetime, time
+from pathlib import Path
+
+from database.download_store import DownloadStore
+from models.enums import DownloadDirection
+from sat import portal_client as portal
+from sat.portal_client import PortalClient, PortalLoginError, PortalRow
+from sat.portal_download import day_ranges, download_period
+from sat.xml_organizer import XmlOrganizer
+from tests.test_download_flow import RFC, UUID_B, cfdi
+
+UUID_A = "11111111-2222-3333-4444-555555555555"
+
+LOGIN_PAGE = """<html><body><form>
+<input name="Ecom_User_ID"/><div id="divCaptcha"><img src="data:image/jpeg;base64,{img}"/></div>
+</form></body></html>""".format(img=base64.b64encode(b"JPEGDATA").decode())
+
+RESULTS = """<html><body><table id="ctl00_MainContent_tblResult">
+<tr><th>Acciones</th><th>Folio Fiscal</th><th>RFC Emisor</th><th>Nombre o Razón Social del Emisor</th>
+<th>RFC Receptor</th><th>Fecha de Emisión</th><th>Total</th><th>Estado del Comprobante</th></tr>
+<tr><td><span id="BtnDescarga" onclick="return AccionCfdi('RecuperaCfdi.aspx?Datos=abc','Recuperacion');"></span></td>
+<td>{a}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T10:20:30</td><td>$116.00</td><td>Vigente</td></tr>
+<tr><td></td><td>{b}</td><td>EKU9003173C9</td><td>PROVEEDOR</td><td>{rfc}</td><td>2026-12-15T11:00:00</td><td>$50.00</td><td>Cancelado</td></tr>
+</table></body></html>""".format(a=UUID_A, b=UUID_B, rfc=RFC)
+
+
+class ParsingTests(unittest.TestCase):
+    def test_captcha_comes_inside_the_login_page(self):
+        self.assertEqual(portal.captcha_image(LOGIN_PAGE), b"JPEGDATA")
+
+    def test_rows_are_read_by_column_title(self):
+        rows = portal.result_rows(RESULTS)
+        self.assertEqual([row.uuid for row in rows], [UUID_A, UUID_B])
+        self.assertEqual(rows[0].xml_url, portal.PORTAL + "RecuperaCfdi.aspx?Datos=abc")
+        self.assertEqual(rows[0].issued_at, datetime(2026, 12, 15, 10, 20, 30))
+        self.assertFalse(rows[0].cancelled)
+        self.assertTrue(rows[1].cancelled)
+        self.assertEqual(rows[1].xml_url, "")
+
+    def test_no_table_means_no_rows(self):
+        self.assertEqual(portal.result_rows("<html>No existen registros</html>"), [])
+
+    def test_form_inputs_behave_like_a_browser(self):
+        page = """<form><input type="hidden" name="__VIEWSTATE" value="vs"/>
+        <input type="submit" name="ctl00$MainContent$BtnBusqueda" value="Buscar"/>
+        <input type="radio" name="r" value="1"/><input type="radio" name="r" value="2" checked/>
+        <select name="s"><option value="a">A</option><option value="b" selected>B</option></select></form>"""
+        self.assertEqual(
+            portal.form_inputs(page, (r"^ctl00\$MainContent\$Btn.+",)),
+            {"__VIEWSTATE": "vs", "r": "2", "s": "b"},
+        )
+
+    def test_ajax_values(self):
+        body = "1|#||4|10|hiddenField|__VIEWSTATE|nuevo|0|hiddenField|__EVENTTARGET||"
+        self.assertEqual(portal.ajax_values(body)["__VIEWSTATE"], "nuevo")
+
+    def test_date_fields(self):
+        fields = portal.received_fields(date(2026, 12, 5), time(0, 0, 0), time(12, 15, 42))
+        self.assertEqual(fields["ctl00$MainContent$CldFecha$DdlDia"], "05")
+        self.assertEqual(fields["ctl00$MainContent$CldFecha$DdlMes"], "12")
+        self.assertEqual(fields["ctl00$MainContent$CldFecha$DdlHoraFin"], "12")
+        self.assertEqual(fields["ctl00$MainContent$CldFecha$DdlSegundoFin"], "42")
+        fields = portal.issued_fields(datetime(2026, 12, 5), datetime(2026, 12, 5, 23, 59, 59))
+        self.assertEqual(fields["ctl00$MainContent$CldFechaFinal2$Calendario_text"], "05/12/2026")
+
+
+class SplitTests(unittest.TestCase):
+    def test_full_ranges_are_halved_until_under_500(self):
+        calls = []
+
+        def query(a, b):
+            calls.append((a, b))
+            span = (b - a).total_seconds() + 1
+            rows = 600 if span > 43200 else 10
+            return [PortalRow(f"{a}{i}", "", "", "", "", None, "", "", "", "") for i in range(rows)]
+
+        start = datetime(2026, 12, 15, 0, 0, 0)
+        end = datetime(2026, 12, 15, 23, 59, 59)
+        rows, capped = portal.split_while_full(query, start, end)
+
+        self.assertFalse(capped)
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(calls[-1][1], end)
+
+    def test_today_runs_until_now(self):
+        now = datetime(2026, 12, 15, 12, 15, 42)
+        ranges = day_ranges(date(2026, 12, 14), date(2026, 12, 15), now)
+        self.assertEqual(ranges[0], (datetime(2026, 12, 14), datetime(2026, 12, 14, 23, 59, 59)))
+        self.assertEqual(ranges[1], (datetime(2026, 12, 15), now))
+
+
+class _Response:
+    def __init__(self, text="", content=b""):
+        self.text = text
+        self.content = content or text.encode()
+
+    def raise_for_status(self):
+        pass
+
+
+class _Session:
+    def __init__(self, posts):
+        self.cookies = type("Jar", (), {"clear": lambda self: None})()
+        self.posts = posts
+        self.sent = []
+
+    def get(self, url, **_):
+        if url == portal.LOGIN:
+            return _Response(LOGIN_PAGE)
+        return _Response(f"<html>RFC Autenticado: {RFC}</html>")
+
+    def post(self, url, data=None, **_):
+        self.sent.append((url, data))
+        return _Response(self.posts.pop(0))
+
+
+class LoginTests(unittest.TestCase):
+    def test_wrong_captcha_is_reported(self):
+        client = PortalClient(_Session([LOGIN_PAGE]))
+        client.captcha()
+        with self.assertRaises(PortalLoginError):
+            client.login(RFC, "secreta", "abc12")
+        self.assertFalse(client.logged_in)
+
+    def test_good_login_opens_the_portal(self):
+        session = _Session(["<html>ok</html>"])
+        client = PortalClient(session)
+        client.captcha()
+        client.login(RFC.lower(), "secreta", " WZL4C1 ")
+        self.assertTrue(client.logged_in)
+        self.assertEqual(client.rfc, RFC)
+        sent = session.sent[0][1]
+        self.assertEqual(sent["Ecom_User_ID"], RFC)
+        self.assertEqual(sent["userCaptcha"], "WZL4C1")
+
+
+class FakeClient:
+    def __init__(self, rows):
+        self.rows = rows
+        self.downloads = []
+
+    def search_day(self, direction, start, end):
+        return (list(self.rows) if direction is DownloadDirection.RECEIVED else []), False
+
+    def download_xml(self, url):
+        self.downloads.append(url)
+        return cfdi(UUID_A, "2026-12-15T10:20:30")
+
+
+class DownloadPeriodTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.store = DownloadStore(self.root / "prueba.db")
+        self.addCleanup(self.store.close)
+        self.organizer = XmlOrganizer(self.root / "DescargaMasiva")
+        self.rows = portal.result_rows(RESULTS)
+
+    def run_download(self, client):
+        return download_period(
+            client, self.store, self.organizer, RFC,
+            date(2026, 12, 15), date(2026, 12, 15),
+            [DownloadDirection.RECEIVED, DownloadDirection.ISSUED],
+            now=datetime(2026, 12, 15, 12, 0, 0),
+        )
+
+    def test_xml_saved_in_the_usual_folder_and_cancelled_counted(self):
+        client = FakeClient(self.rows)
+        summary = self.run_download(client)
+
+        self.assertEqual((summary.found, summary.new, summary.cancelled), (2, 1, 1))
+        target = self.root / "DescargaMasiva" / "Recibidos" / RFC / "2026-12" / f"{UUID_A.lower()}.xml"
+        self.assertTrue(target.exists())
+        self.assertEqual(self.store.count_cfdi(RFC), 1)
+
+    def test_second_run_does_not_download_again(self):
+        self.run_download(FakeClient(self.rows))
+        client = FakeClient(self.rows)
+        summary = self.run_download(client)
+        self.assertEqual(client.downloads, [])
+        self.assertEqual((summary.new, summary.already), (0, 1))
+
+
+@unittest.skipUnless(os.name == "nt", "la CIEC se protege con Windows")
+class CiecTests(unittest.TestCase):
+    def test_ciec_is_saved_protected(self):
+        from sat.credential_store import CredentialStore
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "efirmas.json"
+            path.write_text('{"%s": {"cer": "a", "key": "b"}}' % RFC, encoding="utf-8")
+            store = CredentialStore(path)
+            store.save_ciec(RFC, "MiClave123")
+            self.assertNotIn("MiClave123", path.read_text(encoding="utf-8"))
+            self.assertEqual(store.ciec(RFC), "MiClave123")
+            store.forget_ciec(RFC)
+            self.assertEqual(store.ciec(RFC), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

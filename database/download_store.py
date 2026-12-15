@@ -217,6 +217,28 @@ class DownloadStore:
         ).fetchall()
         return [self._request(row) for row in rows]
 
+    def cancel_request(self, request_id: str, now: datetime) -> bool:
+        """
+        Deja de revisar una solicitud abierta. El SAT no permite cancelar:
+        allá sigue contando como pedida, solo la app deja de atenderla.
+        """
+
+        open_states = [s.value for s in SatRequestState if s.is_open]
+        with self._connection:
+            cursor = self._connection.execute(
+                "UPDATE sat_requests SET state = ?, sat_message = ?, finished_at = ?, "
+                "next_check_at = NULL "
+                f"WHERE request_id = ? AND state IN ({', '.join('?' for _ in open_states)})",
+                [
+                    SatRequestState.CANCELLED.value,
+                    "Cancelada por el usuario",
+                    _text(now),
+                    request_id,
+                    *open_states,
+                ],
+            )
+        return cursor.rowcount == 1
+
     def count_fingerprint(self, fingerprint: str) -> int:
         """Cuántas veces se aceptó ya una solicitud con estos parámetros."""
 

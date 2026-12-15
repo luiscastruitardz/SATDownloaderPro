@@ -246,6 +246,24 @@ class XmlOrganizer:
 
         return result
 
+    def save_xml(
+        self,
+        content: bytes,
+        original_name: str,
+        rfc: str,
+        direction: DownloadDirection,
+    ) -> OrganizeResult:
+        """Guarda un XML suelto (por ejemplo, bajado del portal) en su carpeta."""
+
+        result = OrganizeResult()
+        self._save_xml(content, original_name, rfc, direction, result)
+        return result
+
+    def cfdi_path(
+        self, rfc: str, direction: DownloadDirection, issue_date: datetime, uuid: str
+    ) -> Path:
+        return self.cfdi_folder(rfc, direction, issue_date) / f"{uuid.lower()}.xml"
+
     def _save_xml(
         self,
         content: bytes,

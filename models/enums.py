@@ -75,6 +75,9 @@ class SatRequestState(str, Enum):
     FAILED = "FAILED"
     """El SAT la rechazó, venció o nunca terminó."""
 
+    CANCELLED = "CANCELLED"
+    """El usuario la canceló: la app ya no la revisa ni la descarga."""
+
     @property
     def label(self) -> str:
         return _STATE_LABELS[self]
@@ -96,6 +99,7 @@ _STATE_LABELS = {
     SatRequestState.DOWNLOADED: "Descargada",
     SatRequestState.EMPTY: "Sin información",
     SatRequestState.FAILED: "Rechazada",
+    SatRequestState.CANCELLED: "Cancelada",
 }
 
 

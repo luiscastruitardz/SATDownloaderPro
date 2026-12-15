@@ -45,6 +45,7 @@ FILTERS = {
     "Atoradas": {SatRequestState.STALLED},
     "Descargadas": {SatRequestState.DOWNLOADED},
     "Sin información o rechazadas": {SatRequestState.EMPTY, SatRequestState.FAILED},
+    "Canceladas": {SatRequestState.CANCELLED},
 }
 
 COLUMNS = ("Solicitada", "Qué", "Periodo", "Estado", "CFDI", "Siguiente consulta", "Detalle")
@@ -70,7 +71,7 @@ class DownloadsPage(QWidget):
         layout.setSpacing(22)
         layout.addWidget(
             PageHeader(
-                "Descargar del SAT",
+                "WebService del SAT",
                 "Elija el periodo y qué necesita. La app pide al SAT, verifica cada "
                 "pocos minutos y descarga sola; puede seguir trabajando mientras tanto.",
             )
@@ -278,12 +279,15 @@ class DownloadsPage(QWidget):
 
         self.verify_button = QPushButton("Verificar ahora")
         self.retry_button = QPushButton("Pedir de nuevo")
+        self.cancel_button = QPushButton("Cancelar solicitud")
         self.folder_button = QPushButton("Abrir carpeta")
-        for button in (self.verify_button, self.retry_button, self.folder_button):
+        for button in (self.verify_button, self.retry_button, self.cancel_button, self.folder_button):
             button.setEnabled(False)
             card.head.addWidget(button)
         self.verify_button.clicked.connect(self._verify)
         self.retry_button.clicked.connect(self._retry)
+        self.cancel_button.clicked.connect(self._cancel)
+        self.cancel_button.setToolTip("La app deja de revisarla y de descargarla.")
         self.folder_button.clicked.connect(self._open_folder)
         self.retry_button.setToolTip(
             "Pide el mismo periodo como solicitud nueva (útil si se atoró o falló)."
@@ -367,6 +371,7 @@ class DownloadsPage(QWidget):
         self.retry_button.setEnabled(
             bool(request and request.state in (SatRequestState.STALLED, SatRequestState.FAILED))
         )
+        self.cancel_button.setEnabled(bool(request and request.state.is_open))
         self.folder_button.setEnabled(request is not None)
 
     def _verify(self) -> None:
@@ -388,6 +393,24 @@ class DownloadsPage(QWidget):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.ctx.submit([parameters])
+
+    def _cancel(self) -> None:
+        request = self._selected()
+        if request is None or not request.state.is_open:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Cancelar solicitud",
+            f"La app dejará de revisar y descargar {logic.describe_request(request)}.\n\n"
+            "El SAT no permite cancelar solicitudes: allá sigue contando como una de las "
+            "2 oportunidades de ese periodo. Los XML que ya se bajaron se quedan.\n\n"
+            "¿Cancelarla?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.ctx.store.cancel_request(request.request_id, datetime.now()):
+            self.window.toast.show_message("Solicitud cancelada.", "ok")
+        self.ctx.data_changed.emit()
 
     def _open_folder(self) -> None:
         request = self._selected()

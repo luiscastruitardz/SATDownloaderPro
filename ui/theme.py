@@ -69,6 +69,7 @@ STATE_COLORS = {
     SatRequestState.DOWNLOADED: (GREEN, GREEN_SOFT),
     SatRequestState.EMPTY: (MUTED, SLATE_SOFT),
     SatRequestState.FAILED: (RED, RED_SOFT),
+    SatRequestState.CANCELLED: (MUTED, SLATE_SOFT),
 }
 
 # Escala para el mapa de cobertura (de pocos a muchos XML).
@@ -101,6 +102,7 @@ ICONS = {
     "retry": "",
     "search": "",
     "shield": "",
+    "cloud": "\ue753",
     "power": "",
 }
 
