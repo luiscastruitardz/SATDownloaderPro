@@ -31,3 +31,8 @@ Desktop.ini
 certificados/*
 *.cer
 *.key
+
+# e.firmas guardadas (contraseña cifrada) y candado de descarga
+data/efirmas.json
+data/*.tmp
+data/descarga.lock

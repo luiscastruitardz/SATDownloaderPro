@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import itertools
+import sys
 import unittest
+from datetime import date
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+from sat import endpoints
 from sat.soap_client import SoapClient
 from shared.constants import Constants
 from shared.paths import Paths
@@ -27,6 +31,27 @@ def load_script():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def fake_sat_xml(counter):
+    """Como fake_sat, pero acepta XML y da un IdSolicitud distinto cada vez."""
+
+    state = {"current": "REQ-0"}
+
+    def post(url, envelope, headers=None, timeout=30):
+        if url == endpoints.REQUEST_URL:
+            state["current"] = f"REQ-{next(counter)}"
+            envelope = envelope.replace('TipoSolicitud="CFDI"', 'TipoSolicitud="Metadata"')
+            return fake_sat(url, envelope, headers, timeout).replace(
+                "REQ-123", state["current"]
+            )
+
+        response = fake_sat(url, envelope, headers, timeout)
+        return response.replace(
+            "3B946E26-48E2-49D9-8153-262D40CC745B_01", f"{state['current']}_01"
+        )
+
+    return post
 
 
 class TestDescargaScript(unittest.TestCase):
@@ -45,6 +70,7 @@ class TestDescargaScript(unittest.TestCase):
         self.script.PACKAGES_FOLDER = self.folder / "paquetes"
         self.script.CREDENTIALS_FILE = self.folder / "efirmas.json"
         self.script.LOCK_FILE = self.folder / "descarga.lock"
+        self.script.LOG_FILE = self.folder / "logs" / "programada.log"
 
         patches = [
             mock.patch.object(Paths, "DATABASE_FILE", self.folder / "prueba.db"),
@@ -60,12 +86,12 @@ class TestDescargaScript(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def run_script(self, *args: str) -> tuple[int, str]:
+    def run_script(self, *args: str, sat=fake_sat) -> tuple[int, str]:
         output = io.StringIO()
 
         with (
             mock.patch("getpass.getpass", return_value=PASSWORD),
-            mock.patch.object(SoapClient, "post", side_effect=fake_sat),
+            mock.patch.object(SoapClient, "post", side_effect=sat),
             redirect_stdout(output),
             redirect_stderr(output),
         ):
@@ -119,6 +145,98 @@ class TestDescargaScript(unittest.TestCase):
         code, output = self.run_script("procesar")
         self.assertEqual(code, 0, output)
         self.assertIn("No hay solicitudes pendientes", output)
+
+
+
+@unittest.skipUnless(sys.platform == "win32", "La contraseña se protege con Windows")
+class TestDescargaProgramada(TestDescargaScript):
+    def setUp(self) -> None:
+        super().setUp()
+        self.registered: list[str] = []
+        patch = mock.patch.object(
+            self.script, "_powershell", side_effect=self.registered.append
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def save_fiel(self) -> None:
+        code, output = self.run_script("guardar-efirma")
+        self.assertEqual(code, 0, output)
+
+    def test_saved_fiel_is_encrypted_and_used_without_password(self) -> None:
+        self.save_fiel()
+
+        stored = self.script.CREDENTIALS_FILE.read_text(encoding="utf-8")
+        self.assertIn(RFC, stored)
+        self.assertNotIn(PASSWORD, stored)
+
+        with mock.patch("getpass.getpass", side_effect=AssertionError("no debe pedirla")):
+            output = io.StringIO()
+            with (
+                mock.patch.object(SoapClient, "post", side_effect=fake_sat),
+                redirect_stdout(output),
+            ):
+                code = self.script.main(["solicitar", "--desde", "07/12/2026", "--metadata"])
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertIn("guardada", output.getvalue())
+
+    def test_programar_requires_saved_fiel(self) -> None:
+        code, output = self.run_script("programar")
+        self.assertEqual(code, 1)
+        self.assertIn("guardar-efirma", output)
+        self.assertEqual(self.registered, [])
+
+    def test_programar_registers_daily_task(self) -> None:
+        self.save_fiel()
+        code, output = self.run_script("programar")
+
+        self.assertEqual(code, 0, output)
+        self.assertIn("09:00", output)
+        command = self.registered[0]
+        self.assertIn("-Daily -At '09:00'", command)
+        self.assertIn("-StartWhenAvailable", command)
+        self.assertIn("programada", command)
+        self.assertEqual(self.script._schedule_settings().rfc, RFC)
+
+        code, output = self.run_script("desprogramar")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Unregister-ScheduledTask", self.registered[1])
+        self.assertIsNone(self.script._schedule_settings())
+
+    def test_scheduled_run_requests_downloads_and_logs(self) -> None:
+        self.save_fiel()
+        self.run_script("programar")
+
+        counter = itertools.count(1)
+        output = io.StringIO()
+        with (
+            mock.patch.object(SoapClient, "post", side_effect=fake_sat_xml(counter)),
+            mock.patch.object(self.script, "date") as fake_date,
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            fake_date.today.return_value = date(2026, 12, 15)
+            code = self.script.main(["programada"])
+
+        self.assertEqual(code, 0, output.getvalue())
+        log = self.script.LOG_FILE.read_text(encoding="utf-8")
+        self.assertIn("Diaria 12/12 a 14/12: aceptada", log)
+        self.assertIn("Repaso mensual 11/2026: aceptada", log)
+        self.assertIn("no quedan solicitudes pendientes", log)
+        self.assertFalse(self.script.LOCK_FILE.exists())
+
+        # Una segunda corrida el mismo día no repite solicitudes.
+        output = io.StringIO()
+        with (
+            mock.patch.object(SoapClient, "post", side_effect=fake_sat_xml(counter)),
+            mock.patch.object(self.script, "date") as fake_date,
+            redirect_stdout(output),
+        ):
+            fake_date.today.return_value = date(2026, 12, 15)
+            self.script.main(["programada"])
+
+        log = self.script.LOG_FILE.read_text(encoding="utf-8")
+        self.assertEqual(log.count("ya se había pedido, se omite"), 2)
 
 
 if __name__ == "__main__":

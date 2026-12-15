@@ -400,7 +400,17 @@ class DownloadFlow:
         packages = self.store.packages_for(stored.request_id)
         now = self._now()
 
-        if packages and all(p.state is PackageState.DOWNLOADED for p in packages):
+        if not packages:
+            # No debería pasar (el SAT siempre manda paquetes al terminar),
+            # pero sin paquetes no hay nada que esperar.
+            self.store.update_request(
+                stored.request_id,
+                state=SatRequestState.EMPTY,
+                sat_message="Terminada sin paquetes por descargar.",
+                finished_at=now,
+                next_check_at=None,
+            )
+        elif all(p.state is PackageState.DOWNLOADED for p in packages):
             self.store.update_request(
                 stored.request_id,
                 state=SatRequestState.DOWNLOADED,

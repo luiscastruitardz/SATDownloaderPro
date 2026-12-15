@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import io
 import json
 import os
 import subprocess
 import sys
 import time as clock
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -298,6 +300,236 @@ def cmd_excel_pagos(args: argparse.Namespace) -> None:
     print(f"\nExcel: {output}")
 
 
+def cmd_guardar_efirma(args: argparse.Namespace) -> None:
+    cer, key = _clean_path(args.cer), _clean_path(args.key)
+
+    for label, path in (("certificado (.cer)", cer), ("llave (.key)", key)):
+        if not path.is_file():
+            raise FielError(f"No existe el archivo de {label}: {path}")
+
+    password = getpass.getpass("Contraseña de la llave privada (no se muestra): ")
+    saved = _credentials().save(cer, key, password)
+
+    print(f"\ne.firma guardada: {saved.name} ({saved.rfc})")
+    print(f"Vigente hasta   : {saved.valid_until}")
+    print(
+        "La contraseña quedó protegida con su usuario de Windows; solo esta "
+        "cuenta, en esta computadora, puede usarla."
+    )
+
+
+def cmd_efirmas(args: argparse.Namespace) -> None:
+    store = _credentials()
+
+    if args.quitar:
+        if store.remove(args.quitar):
+            print(f"Se quitó la e.firma de {args.quitar.upper()}.")
+        else:
+            print(f"No había e.firma guardada de {args.quitar.upper()}.")
+        return
+
+    saved = store.list()
+    if not saved:
+        print("No hay e.firmas guardadas.")
+        return
+
+    for item in saved:
+        print(f"{item.rfc}  {item.name}  vigente hasta {item.valid_until}")
+
+
+def _schedule_settings() -> ScheduleSettings | None:
+    data = _read_config().get(SCHEDULE_KEY)
+    return ScheduleSettings.from_dict(data) if data else None
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _task_script(hour: str) -> str:
+    """Instrucciones de PowerShell que registran la tarea diaria."""
+
+    executable = Path(sys.executable)
+    windowless = executable.with_name("pythonw.exe")
+    if windowless.is_file():
+        executable = windowless
+
+    script = Path(__file__).resolve()
+    argument = f'"{script}" programada'
+
+    return "; ".join(
+        (
+            "$ErrorActionPreference = 'Stop'",
+            "$accion = New-ScheduledTaskAction"
+            f" -Execute {_ps_quote(str(executable))}"
+            f" -Argument {_ps_quote(argument)}"
+            f" -WorkingDirectory {_ps_quote(str(ROOT))}",
+            f"$hora = New-ScheduledTaskTrigger -Daily -At {_ps_quote(hour)}",
+            "$ajustes = New-ScheduledTaskSettingsSet -StartWhenAvailable"
+            " -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries"
+            " -MultipleInstances IgnoreNew"
+            " -ExecutionTimeLimit (New-TimeSpan -Hours 13)",
+            f"Register-ScheduledTask -TaskName {_ps_quote(TASK_NAME)}"
+            " -Action $accion -Trigger $hora -Settings $ajustes"
+            " -Description 'Descarga diaria de XML del SAT (SATDownloaderPro)'"
+            " -Force | Out-Null",
+        )
+    )
+
+
+def _powershell(command: str) -> None:
+    completed = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip().splitlines()
+        raise ValueError(
+            "Windows no aceptó la tarea programada: "
+            + (detail[0] if detail else f"código {completed.returncode}")
+        )
+
+
+def cmd_programar(args: argparse.Namespace) -> None:
+    saved = _credentials().list()
+
+    if args.rfc:
+        rfc = args.rfc.upper()
+    elif len(saved) == 1:
+        rfc = saved[0].rfc
+    elif not saved:
+        raise ValueError(
+            "Primero guarde la e.firma: python scripts/descarga.py guardar-efirma"
+        )
+    else:
+        raise ValueError(
+            "Indique la empresa con --rfc: " + ", ".join(item.rfc for item in saved)
+        )
+
+    if rfc not in {item.rfc for item in saved}:
+        raise ValueError(f"No hay e.firma guardada de {rfc}.")
+
+    settings = ScheduleSettings(
+        rfc=rfc,
+        hour=args.hora,
+        lookback_days=args.dias,
+        sweep_day=args.dia_repaso,
+    )
+    settings.validate()
+
+    config = _read_config()
+    config[SCHEDULE_KEY] = settings.to_dict()
+    _write_config(config)
+
+    _powershell(_task_script(settings.hour))
+
+    print(f"Descarga programada todos los días a las {settings.hour} para {rfc}.")
+    print(f"  Diario     : los últimos {settings.lookback_days} días (hasta ayer)")
+    print(f"  Repaso     : desde el día {settings.sweep_day}, el mes anterior completo")
+    print("  Qué baja   : XML Recibidos")
+    print(f"  Carpeta    : {cfdi_folder()}")
+    print(f"  Bitácora   : {LOG_FILE}")
+    print(
+        "Si la computadora está apagada a esa hora, corre en cuanto se encienda "
+        "con su sesión iniciada."
+    )
+
+
+def cmd_desprogramar(args: argparse.Namespace) -> None:
+    _powershell(
+        f"Unregister-ScheduledTask -TaskName {_ps_quote(TASK_NAME)} -Confirm:$false"
+    )
+
+    config = _read_config()
+    config.pop(SCHEDULE_KEY, None)
+    _write_config(config)
+
+    print("Se quitó la descarga programada. La e.firma guardada sigue ahí.")
+
+
+class _Tee(io.TextIOBase):
+    """Escribe en pantalla (si hay) y en la bitácora."""
+
+    def __init__(self, screen, log) -> None:
+        self._screen = screen
+        self._log = log
+
+    def write(self, text: str) -> int:
+        if self._screen is not None:
+            try:
+                self._screen.write(text)
+            except (OSError, ValueError):
+                pass
+        self._log.write(text)
+        self._log.flush()
+        return len(text)
+
+    def flush(self) -> None:
+        if self._screen is not None:
+            try:
+                self._screen.flush()
+            except (OSError, ValueError):
+                pass
+
+
+def cmd_programada(args: argparse.Namespace) -> None:
+    """La corrida diaria: la lanza el Programador de tareas de Windows."""
+
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(LOG_FILE, "a", encoding="utf-8") as log:
+        tee = _Tee(sys.stdout, log)
+        with redirect_stdout(tee), redirect_stderr(_Tee(sys.stderr, log)):
+            print(f"\n===== Descarga programada {datetime.now():%d/%m/%Y %H:%M} =====")
+            try:
+                _scheduled_run(date.today())
+            except Exception as error:  # la bitácora debe registrar cualquier falla
+                print(f"ERROR: {error}")
+                raise
+
+
+def _scheduled_run(today: date) -> None:
+    settings = _schedule_settings()
+
+    if settings is None:
+        raise ValueError(
+            "No hay descarga programada configurada: use "
+            "python scripts/descarga.py programar"
+        )
+
+    fiel = _credentials().load(settings.rfc)
+    days_left = (fiel.valid_until.date() - today).days
+    if days_left <= 30:
+        print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
+
+    with _Lock(), _open_store() as store:
+        flow = _flow(args=None, store=store, fiel=fiel)
+
+        last_end = {
+            (direction, kind): store.latest_end(
+                settings.rfc, DownloadDirection(direction), RequestType(kind)
+            )
+            for direction, kind in settings.kinds
+        }
+
+        for planned in plan(settings, today, last_end):
+            if flow.uses_left(planned.parameters) < 2:
+                print(f"{planned.reason}: ya se había pedido, se omite.")
+                continue
+
+            try:
+                stored = flow.request(planned.parameters)
+            except SatRejectedError as error:
+                print(f"{planned.reason}: {error}")
+                continue
+
+            print(f"{planned.reason}: aceptada ({stored.request_id}).")
+
+        deadline = datetime.combine(today, time(SCHEDULED_DEADLINE_HOUR, 0))
+        _wait(flow, until=deadline)
+
+
 # ----------------------------------------------------------------------
 
 
@@ -391,6 +623,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("estado", help="Ver las solicitudes registradas")
 
+    commands.add_parser(
+        "guardar-efirma",
+        help="Guardar la e.firma (contraseña protegida con Windows) para descargas programadas",
+    )
+
+    fiels = commands.add_parser("efirmas", help="Ver o quitar e.firmas guardadas")
+    fiels.add_argument("--quitar", metavar="RFC", help="Quitar la e.firma de ese RFC")
+
+    schedule = commands.add_parser("programar", help="Programar la descarga diaria")
+    schedule.add_argument("--hora", default="09:00", help="HH:MM (por defecto 09:00)")
+    schedule.add_argument("--dias", type=int, default=3, help="Días hacia atrás (por defecto 3)")
+    schedule.add_argument(
+        "--dia-repaso", type=int, default=5,
+        help="Desde qué día del mes repasar el mes anterior (por defecto 5)",
+    )
+
+    commands.add_parser("desprogramar", help="Quitar la descarga diaria")
+    commands.add_parser("programada", help="(La usa Windows) corrida diaria")
+
     payments = commands.add_parser(
         "excel-pagos", help="Excel de complementos de pago a partir de los XML"
     )
@@ -410,6 +661,11 @@ COMMANDS = {
     "procesar": cmd_procesar,
     "estado": cmd_estado,
     "excel-pagos": cmd_excel_pagos,
+    "guardar-efirma": cmd_guardar_efirma,
+    "efirmas": cmd_efirmas,
+    "programar": cmd_programar,
+    "desprogramar": cmd_desprogramar,
+    "programada": cmd_programada,
 }
 
 
