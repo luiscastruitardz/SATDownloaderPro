@@ -65,13 +65,14 @@ COLUMNS = (
 )
 
 MONEY_COLUMNS = ("Total", "Monto total", "SaldoInsoluto", "ImpPagado", "ImpSaldoAnt")
-DATE_COLUMNS = ("Fecha Emisión", "FechaPago")
+DATETIME_COLUMNS = ("Fecha Emisión",)
+DATE_COLUMNS = ("FechaPago",)
 
 WIDTHS = {
     "XML": 42, "Rfc Emisor": 15, "Nombre Emisor": 35, "Régimen Fiscal Emisor": 12,
     "Rfc Receptor": 15, "Nombre Receptor": 35, "Fecha Emisión": 19, "Tipo": 7,
     "Serie": 10, "Folio": 12, "Total": 14, "UUID": 38, "Monto total": 15,
-    "Moneda": 9, "Tipo Cambio": 12, "FormaDePago": 13, "FechaPago": 19,
+    "Moneda": 9, "Tipo Cambio": 12, "FormaDePago": 13, "FechaPago": 12,
     "Serie2": 10, "Folio3": 12, "SaldoInsoluto": 15, "ImpPagado": 15,
     "ImpSaldoAnt": 15, "Parcialidad": 11, "MonedaDR": 10, "idDocumento": 38,
 }
@@ -125,6 +126,11 @@ def _datetime(value: str) -> datetime | str:
         return datetime.fromisoformat(value)
     except ValueError:
         return value
+
+
+def _day(value: str) -> date | str:
+    parsed = _datetime(value)
+    return parsed.date() if isinstance(parsed, datetime) else parsed
 
 
 def read_payment_rows(content: bytes, file_name: str) -> list[dict] | None:
@@ -183,7 +189,8 @@ def read_payment_rows(content: bytes, file_name: str) -> list[dict] | None:
             "Moneda": _get(payment, "MonedaP"),
             "Tipo Cambio": _decimal(_get(payment, "TipoCambioP")) or Decimal("1"),
             "FormaDePago": _get(payment, "FormaDePagoP"),
-            "FechaPago": _datetime(_get(payment, "FechaPago")),
+            # Solo el día: el XML trae la hora, pero para el pago no se usa.
+            "FechaPago": _day(_get(payment, "FechaPago")),
         }
 
         documents = [d for d in payment if _local(d) == "DoctoRelacionado"]
@@ -303,7 +310,8 @@ def write_excel(result: PaymentsResult, output: Path | str) -> Path:
         sheet.append([_cell_value(row.get(name)) for name in COLUMNS])
 
     formats = {name: "#,##0.00" for name in MONEY_COLUMNS}
-    formats.update({name: "dd/mm/yyyy hh:mm:ss" for name in DATE_COLUMNS})
+    formats.update({name: "dd/mm/yyyy hh:mm:ss" for name in DATETIME_COLUMNS})
+    formats.update({name: "dd/mm/yyyy" for name in DATE_COLUMNS})
     formats["Tipo Cambio"] = "#,##0.0000"
 
     for name, number_format in formats.items():

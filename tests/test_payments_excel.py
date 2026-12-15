@@ -77,7 +77,7 @@ class ReadPaymentRowsTests(unittest.TestCase):
         self.assertEqual(first["Monto total"], Decimal("1740.00"))
         self.assertEqual(first["Régimen Fiscal Emisor"], "601")
         self.assertEqual(first["Fecha Emisión"], datetime(2026, 12, 8, 11, 30))
-        self.assertEqual(first["FechaPago"], datetime(2026, 12, 5, 12, 0))
+        self.assertEqual(first["FechaPago"], date(2026, 12, 5))
         self.assertEqual(first["idDocumento"], DOC_1)
         self.assertEqual(first["Serie2"], "A")
         self.assertEqual(first["Folio3"], "100")
@@ -145,6 +145,10 @@ class ExcelTests(unittest.TestCase):
         self.assertEqual(values["Monto total"], 1740.0)
         self.assertEqual(values["ImpPagado"], 1160.0)
         self.assertIsInstance(values["Fecha Emisión"], datetime)
+        self.assertEqual(values["FechaPago"], datetime(2026, 12, 5))
+        self.assertEqual(
+            sheet.cell(4, COLUMNS.index("FechaPago") + 1).number_format, "dd/mm/yyyy"
+        )
         self.assertEqual(
             sheet.cell(4, COLUMNS.index("ImpPagado") + 1).number_format, "#,##0.00"
         )
