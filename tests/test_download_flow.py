@@ -305,8 +305,8 @@ class DownloadFlowTests(unittest.TestCase):
         self.assertEqual(reports[0].new_cfdis, 2)
 
         base = self.root / "DescargaMasiva" / "Recibidos" / RFC
-        self.assertTrue((base / "2026" / "12-Diciembre" / f"{UUID_A}.xml").is_file())
-        self.assertTrue((base / "2026" / "11-Noviembre" / f"{UUID_B}.xml").is_file())
+        self.assertTrue((base / "2026-12" / f"{UUID_A.lower()}.xml").is_file())
+        self.assertTrue((base / "2026-11" / f"{UUID_B.lower()}.xml").is_file())
         self.assertTrue((self.root / "paquetes" / RFC / f"{package}.zip").is_file())
 
         saved_package = self.store.get_package(package)
@@ -379,20 +379,17 @@ class OrganizerTests(unittest.TestCase):
         result = self.organizer.organize(
             package, RFC, DownloadDirection.ISSUED, "P_01"
         )
-        expected = self.base / "Emitidos" / RFC / "2026" / "01-Enero" / f"{UUID_A}.xml"
+        expected = self.base / "Emitidos" / RFC / "2026-01" / f"{UUID_A.lower()}.xml"
         self.assertEqual(result.cfdis[0].path, expected)
         self.assertTrue(expected.is_file())
 
-    def test_metadata_goes_to_metadata_folder_with_period(self):
+    def test_metadata_goes_to_dm4_metadata_folder(self):
         package = zip_of({"datos.txt": b"Uuid~RfcEmisor\n"})
         result = self.organizer.organize(
             package, RFC, DownloadDirection.RECEIVED, "PKG_01",
             period=(datetime(2026, 12, 7), datetime(2026, 12, 11, 23, 59, 59)),
         )
-        expected = (
-            self.base / "Metadata" / RFC / "Recibidos"
-            / "2026-12-07_a_2026-12-11_PKG_01.txt"
-        )
+        expected = self.base / "RecibidosMetadata" / RFC / "2026-12" / "PKG_01.txt"
         self.assertEqual(result.metadata, [expected])
         self.assertEqual(expected.read_bytes(), b"Uuid~RfcEmisor\n")
 
@@ -406,9 +403,10 @@ class OrganizerTests(unittest.TestCase):
         self.assertTrue(expected.is_file())
 
     def test_existing_file_is_not_overwritten(self):
-        folder = self.base / "Recibidos" / RFC / "2026" / "12-Diciembre"
+        # Como lo deja DM4.
+        folder = self.base / "Recibidos" / RFC / "2026-12"
         folder.mkdir(parents=True)
-        (folder / f"{UUID_A}.xml").write_bytes(b"original")
+        (folder / f"{UUID_A.lower()}.xml").write_bytes(b"original")
 
         result = self.organizer.organize(
             zip_of({"a.xml": cfdi(UUID_A, "2026-12-07T10:00:00")}),
@@ -416,7 +414,7 @@ class OrganizerTests(unittest.TestCase):
         )
 
         self.assertFalse(result.cfdis[0].is_new)
-        self.assertEqual((folder / f"{UUID_A}.xml").read_bytes(), b"original")
+        self.assertEqual((folder / f"{UUID_A.lower()}.xml").read_bytes(), b"original")
 
     def test_entities_are_not_expanded(self):
         evil = b"""<?xml version="1.0"?>

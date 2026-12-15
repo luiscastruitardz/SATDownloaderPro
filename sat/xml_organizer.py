@@ -6,15 +6,17 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Acomoda el contenido de un paquete del SAT en carpetas:
+    Acomoda el contenido de un paquete del SAT con el mismo formato que
+    usa DM4, para que las dos aplicaciones compartan carpeta sin duplicar:
 
-        <carpeta>\\Recibidos\\<RFC>\\2026\\12-Diciembre\\<UUID>.xml
-        <carpeta>\\Emitidos\\<RFC>\\2026\\12-Diciembre\\<UUID>.xml
-        <carpeta>\\Metadata\\<RFC>\\Recibidos\\<periodo>_<paquete>.txt
+        <carpeta>\\Recibidos\\<RFC>\\2026-12\\<uuid>.xml
+        <carpeta>\\Emitidos\\<RFC>\\2026-12\\<uuid>.xml
+        <carpeta>\\RecibidosMetadata\\<RFC>\\2026-12\\<paquete>.txt
 
-    El mes es el de la fecha de emisión de cada comprobante. Un XML que no
-    se puede leer va a "Sin clasificar" con su nombre original; nunca se
-    pierde. Si el CFDI ya estaba guardado, no se sobrescribe.
+    El mes del XML es el de su fecha de emisión; el de la Metadata, el del
+    inicio del periodo pedido. Un XML que no se puede leer va a
+    "Sin clasificar" con su nombre original; nunca se pierde. Si ya existe
+    un archivo con ese nombre (por ejemplo, de DM4), no se sobrescribe.
 ===============================================================================
 """
 
@@ -33,18 +35,15 @@ from lxml import etree
 
 from models.enums import DownloadDirection
 
-MONTHS = (
-    "01-Enero", "02-Febrero", "03-Marzo", "04-Abril", "05-Mayo", "06-Junio",
-    "07-Julio", "08-Agosto", "09-Septiembre", "10-Octubre", "11-Noviembre",
-    "12-Diciembre",
-)
-
 DIRECTION_FOLDER = {
     DownloadDirection.RECEIVED: "Recibidos",
     DownloadDirection.ISSUED: "Emitidos",
 }
 
-METADATA_FOLDER = "Metadata"
+METADATA_FOLDER = {
+    DownloadDirection.RECEIVED: "RecibidosMetadata",
+    DownloadDirection.ISSUED: "EmitidosMetadata",
+}
 UNSORTED_FOLDER = "Sin clasificar"
 
 # Un CFDI real pesa kilobytes; esto solo protege contra un ZIP dañado.
@@ -189,16 +188,15 @@ class XmlOrganizer:
         direction: DownloadDirection,
         issue_date: datetime,
     ) -> Path:
-        return (
-            self.base_dir
-            / DIRECTION_FOLDER[direction]
-            / rfc
-            / f"{issue_date:%Y}"
-            / MONTHS[issue_date.month - 1]
-        )
+        return self.base_dir / DIRECTION_FOLDER[direction] / rfc / f"{issue_date:%Y-%m}"
 
-    def metadata_folder(self, rfc: str, direction: DownloadDirection) -> Path:
-        return self.base_dir / METADATA_FOLDER / rfc / DIRECTION_FOLDER[direction]
+    def metadata_folder(
+        self,
+        rfc: str,
+        direction: DownloadDirection,
+        month: datetime,
+    ) -> Path:
+        return self.base_dir / METADATA_FOLDER[direction] / rfc / f"{month:%Y-%m}"
 
     def unsorted_folder(self, rfc: str, direction: DownloadDirection) -> Path:
         return self.base_dir / DIRECTION_FOLDER[direction] / rfc / UNSORTED_FOLDER
@@ -264,7 +262,10 @@ class XmlOrganizer:
             result.unsorted.append(target)
             return
 
-        target = self.cfdi_folder(rfc, direction, info.issue_date) / f"{info.uuid}.xml"
+        target = (
+            self.cfdi_folder(rfc, direction, info.issue_date)
+            / f"{info.uuid.lower()}.xml"
+        )
         is_new = _write_new(target, content)
         result.cfdis.append(SavedCfdi(info=info, path=target, is_new=is_new))
 
@@ -279,11 +280,10 @@ class XmlOrganizer:
         result: OrganizeResult,
     ) -> None:
         name = _safe_name(package_id)
-        if period:
-            name = f"{period[0]:%Y-%m-%d}_a_{period[1]:%Y-%m-%d}_{name}"
         if number:
             name = f"{name}_{number}"
 
-        target = self.metadata_folder(rfc, direction) / f"{name}.txt"
+        month = period[0] if period else datetime.now()
+        target = self.metadata_folder(rfc, direction, month) / f"{name}.txt"
         _write_new(target, content)
         result.metadata.append(target)

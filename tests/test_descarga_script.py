@@ -122,8 +122,8 @@ class TestDescargaScript(unittest.TestCase):
         self.assertNotIn("TOKEN-SECRETO", output)
 
         metadata = (
-            self.folder / "DescargaMasiva" / "Metadata" / RFC / "Recibidos"
-            / "2026-12-07_a_2026-12-11_3B946E26-48E2-49D9-8153-262D40CC745B_01.txt"
+            self.folder / "DescargaMasiva" / "RecibidosMetadata" / RFC / "2026-12"
+            / "3B946E26-48E2-49D9-8153-262D40CC745B_01.txt"
         )
         self.assertTrue(metadata.is_file())
 
