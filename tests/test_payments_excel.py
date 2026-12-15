@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 from reports.payments_excel import COLUMNS, collect_payments, read_payment_rows, write_excel
 
 UUID_P = "AAAAAAAA-1111-2222-3333-444444444444"
+UUID_P10 = "DDDDDDDD-1111-2222-3333-444444444444"
 DOC_1 = "BBBBBBBB-1111-2222-3333-444444444444"
 DOC_2 = "CCCCCCCC-1111-2222-3333-444444444444"
 
@@ -58,7 +59,7 @@ PAGOS_10 = f"""<?xml version="1.0" encoding="UTF-8"?>
       </pago10:Pago>
       <pago10:Pago FechaPago="2021-05-31T13:00:00" FormaDePagoP="01" MonedaP="MXN" Monto="50.00"/>
     </pago10:Pagos>
-    <tfd:TimbreFiscalDigital UUID="{UUID_P}"/>
+    <tfd:TimbreFiscalDigital UUID="{UUID_P10}"/>
   </cfdi:Complemento>
 </cfdi:Comprobante>""".encode("utf-8")
 
@@ -154,6 +155,17 @@ class ExcelTests(unittest.TestCase):
         )
 
         self.assertEqual(book["Errores"].max_row, 2)
+
+    def test_same_uuid_in_two_folders_counts_once(self):
+        copy = self.folder / "copia"
+        copy.mkdir()
+        (copy / "CP_COPIA.xml").write_bytes(PAGOS_20)
+
+        result = collect_payments(self.folder)
+
+        self.assertEqual(result.payment_files, 2)
+        self.assertEqual(result.repeated, 1)
+        self.assertEqual(len(result.rows), 4)
 
     def test_date_filter(self):
         result = collect_payments(self.folder, start=date(2026, 12, 1), end=date(2026, 12, 31))

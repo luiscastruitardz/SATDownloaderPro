@@ -87,6 +87,8 @@ class PaymentsResult:
     xml_count: int = 0
     payment_files: int = 0
     skipped_by_date: int = 0
+    repeated: int = 0
+    """XML repetidos (mismo UUID) que no se volvieron a contar."""
 
 
 def _local(element) -> str:
@@ -241,6 +243,7 @@ def collect_payments(
         if path.is_file() and path.suffix.lower() == ".xml"
     )
     result = PaymentsResult(xml_count=len(files))
+    seen: set[str] = set()
 
     for number, path in enumerate(files, start=1):
         if progress:
@@ -254,6 +257,13 @@ def collect_payments(
 
         if rows is None:
             continue
+
+        # El mismo CFDI puede estar en dos carpetas: se cuenta una vez.
+        uuid = rows[0]["UUID"] if rows else ""
+        if uuid and uuid in seen:
+            result.repeated += 1
+            continue
+        seen.add(uuid)
 
         issued = rows[0]["Fecha Emisión"] if rows else None
         if isinstance(issued, datetime) and (

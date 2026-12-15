@@ -49,6 +49,7 @@ from sat.download_flow import (  # noqa: E402
     SatRejectedError,
 )
 from sat.fiel import FielError  # noqa: E402
+from reports import withholdings_excel  # noqa: E402
 from reports.payments_excel import collect_payments, write_excel  # noqa: E402
 from sat.credential_store import CredentialError, CredentialStore  # noqa: E402
 from sat.request_manager import DownloadParameters  # noqa: E402
@@ -293,11 +294,68 @@ def cmd_excel_pagos(args: argparse.Namespace) -> None:
 
     print(f"\nXML leídos              : {result.xml_count}")
     print(f"Complementos de pago    : {result.payment_files}")
+    if result.repeated:
+        print(f"Repetidos (no se cuentan): {result.repeated}")
     if result.skipped_by_date:
         print(f"Fuera del periodo       : {result.skipped_by_date}")
     print(f"Renglones (facturas)    : {len(result.rows)}")
     print(f"XML con error           : {len(result.errors)}")
     print(f"\nExcel: {output}")
+
+
+def _company_rfc(args: argparse.Namespace) -> str:
+    if args.rfc:
+        return args.rfc.strip().upper()
+
+    saved = _credentials().list()
+    if len(saved) == 1:
+        return saved[0].rfc
+
+    settings = _schedule_settings()
+    if settings is not None:
+        return settings.rfc
+
+    raise ValueError("Indique la empresa con --rfc (por ejemplo --rfc CLA240930JS9).")
+
+
+def cmd_excel_retenciones(args: argparse.Namespace) -> None:
+    rfc = _company_rfc(args)
+    folder = _clean_path(args.carpeta) if args.carpeta else cfdi_folder()
+
+    if not folder.is_dir():
+        raise ValueError(f"No existe la carpeta: {folder}")
+
+    name = f"Retenciones_{rfc}_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    if args.salida:
+        output = _clean_path(args.salida)
+        if output.suffix.lower() != ".xlsx":
+            output = output / name
+    else:
+        output = cfdi_folder() / "Reportes" / name
+
+    print(f"Empresa: {rfc}")
+    print(f"Leyendo XML de: {folder}")
+
+    def progress(number: int, total: int) -> None:
+        if number == total or number % 1000 == 0:
+            print(f"  {number * 100 // total}%")
+
+    result = withholdings_excel.collect_withholdings(
+        folder, rfc, args.desde, args.hasta, progress
+    )
+    withholdings_excel.write_excel(result, output)
+
+    for side in (withholdings_excel.RECEIVED, withholdings_excel.ISSUED):
+        invoices = [r for r in result.invoices if r.side == side]
+        ppd_open = sum(1 for r in invoices if r.ppd_status == "Sin complemento de pago")
+        print(f"\n{side}: {withholdings_excel.SIDE_TITLE[side]}")
+        print(f"  Facturas con retención : {len(invoices)}")
+        print(f"    PUE / PPD            : {sum(r.method != 'PPD' for r in invoices)} / {sum(r.method == 'PPD' for r in invoices)}")
+        print(f"    PPD sin pago         : {ppd_open}")
+        print(f"  Pagos con retención    : {sum(1 for r in result.payments if r.side == side)}")
+
+    print(f"\nXML leídos: {result.xml_count}   con error: {len(result.errors)}")
+    print(f"Excel: {output}")
 
 
 def cmd_guardar_efirma(args: argparse.Namespace) -> None:
@@ -527,7 +585,7 @@ def _scheduled_run(today: date) -> None:
             print(f"{planned.reason}: aceptada ({stored.request_id}).")
 
         deadline = datetime.combine(today, time(SCHEDULED_DEADLINE_HOUR, 0))
-        _wait(flow, until=deadline)
+        _wait(flow, until=deadline, quiet=True)
 
 
 # ----------------------------------------------------------------------
@@ -556,8 +614,11 @@ def _print_next(flow: DownloadFlow) -> None:
         print(f"\nSiguiente consulta: {next_at:%d/%m/%Y %H:%M}")
 
 
-def _wait(flow: DownloadFlow, until: datetime | None = None) -> None:
-    print("\nVerificando con el SAT. Puede cerrar con Ctrl+C; lo pendiente queda registrado.")
+def _wait(flow: DownloadFlow, until: datetime | None = None, quiet: bool = False) -> None:
+    if quiet:
+        print("\nVerificando con el SAT.")
+    else:
+        print("\nVerificando con el SAT. Puede cerrar con Ctrl+C; lo pendiente queda registrado.")
 
     try:
         while True:
@@ -623,6 +684,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("estado", help="Ver las solicitudes registradas")
 
+    withholdings = commands.add_parser(
+        "excel-retenciones",
+        help="Excel de retenciones (IVA/ISR) por PUE/PPD, emitidos y recibidos",
+    )
+    withholdings.add_argument("--carpeta", help="Carpeta con XML (por defecto la de descargas)")
+    withholdings.add_argument("--salida", help="Archivo .xlsx o carpeta donde dejarlo")
+    withholdings.add_argument("--desde", type=_date, help="Mes de la retención desde dd/mm/aaaa")
+    withholdings.add_argument("--hasta", type=_date, help="Mes de la retención hasta dd/mm/aaaa")
+
     commands.add_parser(
         "guardar-efirma",
         help="Guardar la e.firma (contraseña protegida con Windows) para descargas programadas",
@@ -661,6 +731,7 @@ COMMANDS = {
     "procesar": cmd_procesar,
     "estado": cmd_estado,
     "excel-pagos": cmd_excel_pagos,
+    "excel-retenciones": cmd_excel_retenciones,
     "guardar-efirma": cmd_guardar_efirma,
     "efirmas": cmd_efirmas,
     "programar": cmd_programar,
