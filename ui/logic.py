@@ -45,6 +45,7 @@ def presets(today: date) -> dict[str, tuple[date, date]]:
     first = today.replace(day=1)
     last_month_end = first - timedelta(days=1)
     return {
+        "Hoy": (today, today),
         "Ayer": (yesterday, yesterday),
         "Últimos 7 días": (today - timedelta(days=7), yesterday),
         "Este mes": (first, yesterday) if today.day > 1 else (yesterday, yesterday),
@@ -68,23 +69,40 @@ def split_by_month(start: date, end: date) -> list[tuple[date, date]]:
     return pieces
 
 
+def period_end(day: date, now: datetime) -> datetime:
+    """
+    Fin del periodo de un día: 23:59:59, o un minuto antes de ahora si es
+    hoy (el SAT no acepta una fecha final en el futuro).
+    """
+
+    if day >= now.date():
+        return (now - timedelta(minutes=1)).replace(second=0, microsecond=0)
+    return datetime.combine(day, time(23, 59, 59))
+
+
 def build_requests(
     rfc: str,
     start: date,
     end: date,
     directions: list[DownloadDirection],
     request_type: RequestType,
+    now: datetime | None = None,
 ) -> list[DownloadParameters]:
+    now = now or datetime.now()
     manager = RequestManager()
     requests = []
     for direction in directions:
         for piece_start, piece_end in split_by_month(start, end):
+            start_at = datetime.combine(piece_start, time(0, 0, 0))
+            end_at = period_end(piece_end, now)
+            if end_at <= start_at:
+                continue  # hoy apenas empieza: todavía no hay nada que pedir
             requests.append(
                 manager.create_request(
                     DownloadParameters(
                         rfc=rfc,
-                        start=datetime.combine(piece_start, time(0, 0, 0)),
-                        end=datetime.combine(piece_end, time(23, 59, 59)),
+                        start=start_at,
+                        end=end_at,
                         direction=direction,
                         request_type=request_type,
                     )

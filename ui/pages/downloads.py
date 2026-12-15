@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QDateEdit,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -37,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from models.enums import DownloadDirection, RequestType, SatRequestState
 from ui import logic, theme
+from ui.date_field import DateField
 from ui.widgets import Card, PageHeader, PillDelegate
 
 FILTERS = {
@@ -104,16 +104,20 @@ class DownloadsPage(QWidget):
             row.addWidget(chip)
         self.chips.buttonClicked.connect(self._preset)
         row.addSpacing(16)
-        self.start = QDateEdit()
-        self.end = QDateEdit()
+        self.start = DateField()
+        self.end = DateField()
         for widget, label in ((self.start, "Del"), (self.end, "al")):
-            widget.setCalendarPopup(True)
-            widget.setDisplayFormat("dd/MM/yyyy")
-            widget.dateChanged.connect(self._custom)
+            widget.setMaximumDate(QDate.currentDate())
+            widget.rejected.connect(self._rejected)
             text = QLabel(label)
             text.setObjectName("muted")
             row.addWidget(text)
             row.addWidget(widget)
+        # La fecha final nunca es anterior a la inicial; al cambiar la inicial
+        # a mano, la final toma la misma fecha.
+        self.start.dateChanged.connect(lambda value: self.end.setMinimumDate(value))
+        self.start.edited.connect(self._start_edited)
+        self.end.edited.connect(lambda _: self._custom())
         row.addStretch()
         grid.addLayout(row)
 
@@ -159,19 +163,25 @@ class DownloadsPage(QWidget):
 
         card.body.addLayout(grid)
 
-        self.chips.buttons()[3].setChecked(True)  # Mes anterior
-        self._preset(self.chips.buttons()[3])
+        default = next(chip for chip in self.chips.buttons() if chip.text() == "Mes anterior")
+        default.setChecked(True)
+        self._preset(default)
         return card
 
     def _preset(self, button) -> None:
         period = logic.presets(date.today()).get(button.text())
         if period is None:
             return
-        for widget, value in ((self.start, period[0]), (self.end, period[1])):
-            widget.blockSignals(True)
-            widget.setDate(_qdate(value))
-            widget.blockSignals(False)
+        self.start.setDate(_qdate(period[0]))
+        self.end.setDate(_qdate(period[1]))
         self._update_preview()
+
+    def _start_edited(self, value: QDate) -> None:
+        self.end.setDate(value)
+        self._custom()
+
+    def _rejected(self, reason: str) -> None:
+        self.window.toast.show_message(reason, "warn")
 
     def _custom(self) -> None:
         for chip in self.chips.buttons():
@@ -198,8 +208,8 @@ class DownloadsPage(QWidget):
             problems.append("Primero agregue una e.firma en «Empresas y e.firma».")
         if end < start:
             problems.append("La fecha final es anterior a la inicial.")
-        if end >= date.today():
-            problems.append("El SAT solo entrega días completos: la fecha final debe ser a más tardar ayer.")
+        if end > date.today():
+            problems.append("La fecha final no puede ser después de hoy.")
         if not (self.received.isChecked() or self.issued.isChecked()):
             problems.append("Marque Recibidos, Emitidos o ambos.")
 
@@ -218,6 +228,11 @@ class DownloadsPage(QWidget):
         if months > 1:
             text += f" (el periodo se parte en {months} meses para no topar con el límite del SAT)"
         text += "."
+        if end == date.today():
+            text += (
+                f" Hoy se pide hasta las {datetime.now():%H:%M}; lo que se timbre después "
+                "se baja en otra descarga."
+            )
         if last:
             text += f" {last} ya se pidió una vez: será su última oportunidad."
         if used_up:
