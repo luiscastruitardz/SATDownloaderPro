@@ -56,6 +56,19 @@ class Constants:
 
     TOKEN_REFRESH_MINUTES: int = 4
 
+    # Verificación automática: minutos entre una consulta y la siguiente.
+    # Después del último valor se sigue consultando con ese intervalo.
+    CHECK_INTERVALS_MINUTES: tuple[int, ...] = (2, 5, 10, 15, 30, 60)
+
+    # Horas en proceso para considerar una solicitud atorada.
+    STALL_HOURS: int = 2
+
+    # Horas sin terminar para darla por perdida (el SAT vence a las 72 h).
+    GIVE_UP_HOURS: int = 96
+
+    # Intentos para descargar un paquete antes de marcarlo con error.
+    MAX_PACKAGE_ATTEMPTS: int = 5
+
     # =========================================================================
     # SQLITE
     # =========================================================================
