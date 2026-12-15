@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reports import payments_excel, withholdings_excel
+from reports import issued_payments_excel, payments_excel, withholdings_excel
 from ui import logic, theme
 from ui.widgets import Card, PageHeader, run_in_background
 
@@ -181,7 +181,9 @@ class ReportsPage(QWidget):
         # Complementos de pago
         self.payments = ReportCard(
             "Complementos de pago",
-            "Un renglón por cada factura pagada, con fecha de pago dd/mm/aaaa, ordenado por fecha de emisión.",
+            "Un renglón por cada factura pagada, ordenado por fecha de emisión. Recibidos: las columnas "
+            "de extraer_pagos más el Total. Emitidos: las de extraer_complementos_pagos, con el "
+            "desglose de IVA 16 %, 8 %, 0 %, exento y retenciones.",
             "Generar Excel",
         )
         self.pay_received = QRadioButton("Recibidos")
@@ -234,9 +236,15 @@ class ReportsPage(QWidget):
 
         self.payments.working(f"Leyendo XML de {folder}…")
 
+        module = payments_excel if side == "Recibidos" else issued_payments_excel
+        collect = (
+            payments_excel.collect_payments if side == "Recibidos"
+            else issued_payments_excel.collect_issued_payments
+        )
+
         def job():
-            result = payments_excel.collect_payments(folder, start, end)
-            payments_excel.write_excel(result, output)
+            result = collect(folder, start, end)
+            module.write_excel(result, output)
             return result
 
         def done(result) -> None:
