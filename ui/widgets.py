@@ -219,12 +219,15 @@ class _Job(QRunnable):
 
     def run(self) -> None:
         try:
-            result = self.function()
-        except Exception as error:  # se muestra al usuario
-            traceback.print_exc()
-            self.signals.failed.emit(str(error) or error.__class__.__name__)
-        else:
-            self.signals.done.emit(result)
+            try:
+                result = self.function()
+            except Exception as error:  # se muestra al usuario
+                traceback.print_exc()
+                self.signals.failed.emit(str(error) or error.__class__.__name__)
+            else:
+                self.signals.done.emit(result)
+        except RuntimeError:
+            pass  # la ventana ya se cerró: nadie espera el resultado
 
 
 _running: set[_Job] = set()

@@ -21,6 +21,30 @@ class PeriodTests(unittest.TestCase):
         self.assertEqual(periods["Mes anterior"], (date(2026, 11, 1), date(2026, 11, 30)))
         self.assertEqual(periods["Últimos 7 días"], (date(2026, 12, 8), date(2026, 12, 14)))
 
+    def test_today_can_be_requested_up_to_a_minute_ago(self):
+        now = datetime(2026, 12, 15, 11, 42, 37)
+        self.assertEqual(logic.presets(now.date())["Hoy"], (now.date(), now.date()))
+
+        requests = logic.build_requests(
+            "CLA240930JS9", date(2026, 12, 15), date(2026, 12, 15),
+            [DownloadDirection.RECEIVED], RequestType.XML, now=now,
+        )
+
+        self.assertEqual(requests[0].start, datetime(2026, 12, 15, 0, 0, 0))
+        self.assertEqual(requests[0].end, datetime(2026, 12, 15, 11, 41, 0))
+
+    def test_past_days_still_end_at_midnight(self):
+        now = datetime(2026, 12, 15, 11, 42)
+        self.assertEqual(logic.period_end(date(2026, 12, 14), now), datetime(2026, 12, 14, 23, 59, 59))
+
+    def test_nothing_to_request_in_the_first_minute_of_today(self):
+        now = datetime(2026, 12, 15, 0, 0, 30)
+        requests = logic.build_requests(
+            "CLA240930JS9", date(2026, 12, 15), date(2026, 12, 15),
+            [DownloadDirection.RECEIVED], RequestType.XML, now=now,
+        )
+        self.assertEqual(requests, [])
+
     def test_first_of_month_this_month_is_yesterday(self):
         periods = logic.presets(date(2026, 3, 1))
         self.assertEqual(periods["Este mes"], (date(2026, 2, 28), date(2026, 2, 28)))

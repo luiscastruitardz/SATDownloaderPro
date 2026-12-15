@@ -22,7 +22,6 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QDateEdit,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -35,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
 from ui import logic, theme
+from ui.date_field import DateField
 from ui.widgets import Card, PageHeader, run_in_background
 
 
@@ -86,27 +86,32 @@ class PeriodPicker(QWidget):
             layout.addWidget(chip)
         self.group.buttonClicked.connect(self._chosen)
         layout.addSpacing(10)
-        self.start = QDateEdit()
-        self.end = QDateEdit()
+        self.start = DateField()
+        self.end = DateField()
         for widget, text in ((self.start, "Del"), (self.end, "al")):
-            widget.setCalendarPopup(True)
-            widget.setDisplayFormat("dd/MM/yyyy")
-            widget.dateChanged.connect(self._custom)
+            widget.setMaximumDate(QDate.currentDate())
             label = QLabel(text)
             label.setObjectName("muted")
             layout.addWidget(label)
             layout.addWidget(widget)
         layout.addStretch()
+        # La final nunca antes que la inicial; al cambiar la inicial a mano,
+        # la final toma la misma fecha.
+        self.start.dateChanged.connect(lambda value: self.end.setMinimumDate(value))
+        self.start.edited.connect(self._start_edited)
+        self.end.edited.connect(lambda _: self._custom())
         self.group.buttons()[0].setChecked(True)
         self._chosen(self.group.buttons()[0])
 
     def _chosen(self, button) -> None:
         period = self.options.get(button.text())
         if period:
-            for widget, value in zip((self.start, self.end), period):
-                widget.blockSignals(True)
-                widget.setDate(_qdate(value))
-                widget.blockSignals(False)
+            self.start.setDate(_qdate(period[0]))
+            self.end.setDate(_qdate(period[1]))
+
+    def _start_edited(self, value: QDate) -> None:
+        self.end.setDate(value)
+        self._custom()
 
     def _custom(self) -> None:
         self.group.buttons()[-1].setChecked(True)
