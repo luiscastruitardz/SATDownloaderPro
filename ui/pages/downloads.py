@@ -70,7 +70,7 @@ class DownloadsPage(QWidget):
         layout.setSpacing(22)
         layout.addWidget(
             PageHeader(
-                "Descargar del SAT",
+                "WebService del SAT",
                 "Elija el periodo y qué necesita. La app pide al SAT, verifica cada "
                 "pocos minutos y descarga sola; puede seguir trabajando mientras tanto.",
             )

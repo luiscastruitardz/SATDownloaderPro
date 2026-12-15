@@ -36,6 +36,7 @@ from ui.context import AppContext
 from ui.pages.companies import CompaniesPage
 from ui.pages.dashboard import DashboardPage
 from ui.pages.downloads import DownloadsPage
+from ui.pages.portal import PortalPage
 from ui.pages.reports import ReportsPage
 from ui.pages.schedule import SchedulePage
 from ui.pages.settings import SettingsPage
@@ -43,7 +44,8 @@ from ui.widgets import Toast
 
 SECTIONS = (
     ("home", "Panel", DashboardPage),
-    ("download", "Descargar", DownloadsPage),
+    ("download", "Descarga masiva", PortalPage),
+    ("cloud", "WebService", DownloadsPage),
     ("report", "Reportes", ReportsPage),
     ("clock", "Descarga automática", SchedulePage),
     ("company", "Empresas y e.firma", CompaniesPage),

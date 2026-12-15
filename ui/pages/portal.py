@@ -1,0 +1,458 @@
+"""
+===============================================================================
+SAT Downloader Pro
+Archivo    : ui/pages/portal.py
+Versión    : 1.0.0
+Autor      : Luis Castruita
+
+Descripción:
+    Descarga masiva por el portal del SAT: se entra con la contraseña CIEC
+    y el captcha, y los XML del periodo se bajan uno por uno al momento.
+    Lo más rápido para uno o pocos días (el servicio web tarda porque el
+    SAT arma paquetes).
+===============================================================================
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from PySide6.QtCore import QDate, QObject, Qt, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from models.enums import DownloadDirection
+from sat.portal_client import PortalClient
+from sat.portal_download import PortalSummary, download_period
+from sat.xml_organizer import XmlOrganizer
+from ui import logic, theme
+from ui.date_field import DateField
+from ui.widgets import Card, PageHeader, run_in_background
+
+PRESETS = ("Hoy", "Ayer", "Últimos 7 días")
+
+
+def _qdate(value: date) -> QDate:
+    return QDate(value.year, value.month, value.day)
+
+
+def _pydate(value: QDate) -> date:
+    return date(value.year(), value.month(), value.day())
+
+
+def describe(summary: PortalSummary) -> str:
+    parts = [f"{summary.new} XML nuevo(s)"]
+    if summary.already:
+        parts.append(f"{summary.already} ya estaban")
+    if summary.cancelled:
+        parts.append(f"{summary.cancelled} cancelado(s) sin XML")
+    if summary.failed:
+        parts.append(f"{len(summary.failed)} no se pudieron bajar")
+    text = "Listo: " + ", ".join(parts) + f" (el portal mostró {summary.found})."
+    if summary.capped_days:
+        text += (
+            " Atención: en " + ", ".join(summary.capped_days) + " hubo un segundo con 500 "
+            "o más CFDI y el portal no deja ver más; use WebService para esos días."
+        )
+    return text
+
+
+class _Progress(QObject):
+    message = Signal(str)
+
+
+class PortalPage(QWidget):
+    def __init__(self, ctx, window, client_factory=PortalClient) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.window = window
+        self.client_factory = client_factory
+        self.client = client_factory()
+        self._busy = False
+        self._stop = False
+        self._progress = _Progress()
+        self._progress.message.connect(self._log)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(36, 30, 36, 30)
+        layout.setSpacing(22)
+        layout.addWidget(
+            PageHeader(
+                "Descarga masiva",
+                "Entra al portal del SAT con la contraseña CIEC y baja los XML al momento, "
+                "sin esperar paquetes. Lo más rápido para uno o pocos días.",
+            )
+        )
+        cards = QHBoxLayout()
+        cards.setSpacing(22)
+        cards.addWidget(self._access_card(), 1)
+        cards.addWidget(self._period_card(), 1)
+        layout.addLayout(cards)
+        layout.addWidget(self._log_card(), 1)
+        self._update()
+
+    # ------------------------------------------------------------------
+    # Tarjetas
+    # ------------------------------------------------------------------
+
+    def _access_card(self) -> Card:
+        card = Card("Acceso al portal", "La contraseña CIEC es la del portal del SAT (no la de la e.firma).")
+
+        self.session_label = QLabel()
+        self.session_label.setWordWrap(True)
+        card.body.addWidget(self.session_label)
+
+        row = QHBoxLayout()
+        caption = QLabel("Contraseña CIEC")
+        caption.setFixedWidth(120)
+        row.addWidget(caption)
+        self.ciec = QLineEdit()
+        self.ciec.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ciec.textChanged.connect(self._update)
+        row.addWidget(self.ciec, 1)
+        card.body.addLayout(row)
+
+        self.remember = QCheckBox("Recordarla en esta computadora (protegida con su usuario de Windows)")
+        card.body.addWidget(self.remember)
+
+        self.captcha_image = QLabel("Presione «Mostrar captcha».")
+        self.captcha_image.setObjectName("muted")
+        self.captcha_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.captcha_image.setMinimumHeight(90)
+        self.captcha_image.setStyleSheet(
+            f"background: {theme.SLATE_SOFT}; border-radius: 8px;"
+        )
+        card.body.addWidget(self.captcha_image)
+
+        row = QHBoxLayout()
+        caption = QLabel("Captcha")
+        caption.setFixedWidth(120)
+        row.addWidget(caption)
+        self.captcha = QLineEdit()
+        self.captcha.setPlaceholderText("Escriba las letras de la imagen")
+        self.captcha.textChanged.connect(self._update)
+        self.captcha.returnPressed.connect(self._login)
+        row.addWidget(self.captcha, 1)
+        card.body.addLayout(row)
+
+        row = QHBoxLayout()
+        self.new_captcha = QPushButton("Mostrar captcha")
+        self.new_captcha.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_captcha.clicked.connect(self._load_captcha)
+        row.addWidget(self.new_captcha)
+        row.addStretch()
+        self.logout_button = QPushButton("Salir del portal")
+        self.logout_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.logout_button.clicked.connect(self._logout)
+        row.addWidget(self.logout_button)
+        self.login_button = QPushButton("Entrar")
+        self.login_button.setObjectName("primary")
+        self.login_button.setMinimumWidth(120)
+        self.login_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.login_button.clicked.connect(self._login)
+        row.addWidget(self.login_button)
+        card.body.addLayout(row)
+        card.body.addStretch()
+        return card
+
+    def _period_card(self) -> Card:
+        card = Card("Qué bajar", "Los XML se guardan en las mismas carpetas que WebService.")
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.chips = QButtonGroup(self)
+        for name in (*PRESETS, "Personalizado"):
+            chip = QPushButton(name)
+            chip.setObjectName("chip")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.chips.addButton(chip)
+            row.addWidget(chip)
+        self.chips.buttonClicked.connect(self._preset)
+        row.addStretch()
+        card.body.addLayout(row)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.start = DateField()
+        self.end = DateField()
+        for widget, label in ((self.start, "Del"), (self.end, "al")):
+            widget.setMaximumDate(QDate.currentDate())
+            widget.rejected.connect(lambda reason: self.window.toast.show_message(reason, "warn"))
+            text = QLabel(label)
+            text.setObjectName("muted")
+            row.addWidget(text)
+            row.addWidget(widget)
+        row.addStretch()
+        card.body.addLayout(row)
+        self.start.dateChanged.connect(lambda value: self.end.setMinimumDate(value))
+        self.start.edited.connect(self._start_edited)
+        self.end.edited.connect(lambda _: self._custom())
+
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        self.received = QCheckBox("Recibidos")
+        self.received.setChecked(True)
+        self.issued = QCheckBox("Emitidos")
+        self.issued.setChecked(True)
+        for widget in (self.received, self.issued):
+            widget.toggled.connect(self._update)
+            row.addWidget(widget)
+        row.addStretch()
+        card.body.addLayout(row)
+
+        self.preview = QLabel()
+        self.preview.setObjectName("muted")
+        self.preview.setWordWrap(True)
+        card.body.addWidget(self.preview)
+        card.body.addStretch()
+
+        row = QHBoxLayout()
+        row.addStretch()
+        self.cancel_button = QPushButton("Detener")
+        self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_button.clicked.connect(self._cancel)
+        row.addWidget(self.cancel_button)
+        self.download_button = QPushButton("Descargar")
+        self.download_button.setObjectName("primary")
+        self.download_button.setMinimumWidth(170)
+        self.download_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.download_button.clicked.connect(self._download)
+        row.addWidget(self.download_button)
+        card.body.addLayout(row)
+
+        first = self.chips.buttons()[0]
+        first.setChecked(True)
+        self._preset(first)
+        return card
+
+    def _log_card(self) -> Card:
+        card = Card("Avance")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(160)
+        card.body.addWidget(self.log)
+        return card
+
+    # ------------------------------------------------------------------
+    # Periodo
+    # ------------------------------------------------------------------
+
+    def _preset(self, button) -> None:
+        period = logic.presets(date.today()).get(button.text())
+        if period is None:
+            return
+        self.start.setDate(_qdate(period[0]))
+        self.end.setDate(_qdate(period[1]))
+        self._update()
+
+    def _start_edited(self, value: QDate) -> None:
+        self.end.setDate(value)
+        self._custom()
+
+    def _custom(self) -> None:
+        for chip in self.chips.buttons():
+            if chip.text() == "Personalizado":
+                chip.setChecked(True)
+        self._update()
+
+    def _directions(self) -> list[DownloadDirection]:
+        directions = []
+        if self.received.isChecked():
+            directions.append(DownloadDirection.RECEIVED)
+        if self.issued.isChecked():
+            directions.append(DownloadDirection.ISSUED)
+        return directions
+
+    # ------------------------------------------------------------------
+    # Estado de la pantalla
+    # ------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        if self.client.rfc and self.client.rfc != self.ctx.rfc and not self._busy:
+            # Cambió la empresa: la sesión abierta es de otra.
+            self.client.logout()
+            self.client = self.client_factory()
+            self._clear_captcha("Cambió la empresa; presione «Mostrar captcha» para entrar.")
+        if not self.ciec.text() and self.ctx.rfc:
+            saved = self.ctx.workspace.credentials().ciec(self.ctx.rfc)
+            if saved:
+                self.ciec.setText(saved)
+                self.remember.setChecked(True)
+        self._update()
+
+    def _update(self) -> None:
+        logged = self.client.logged_in and self.client.rfc == self.ctx.rfc
+        if not self.ctx.rfc:
+            self.session_label.setText("Primero agregue la empresa en «Empresas y e.firma».")
+            self.session_label.setStyleSheet(f"color: {theme.RED};")
+        elif logged:
+            self.session_label.setText(f"Sesión abierta en el portal como {self.ctx.rfc}.")
+            self.session_label.setStyleSheet(f"color: {theme.GREEN}; font-weight: 600;")
+        else:
+            self.session_label.setText(f"Sin sesión. Empresa: {self.ctx.rfc}.")
+            self.session_label.setStyleSheet(f"color: {theme.MUTED};")
+
+        idle = not self._busy
+        self.ciec.setEnabled(idle and not logged)
+        self.remember.setEnabled(idle and not logged)
+        self.captcha.setEnabled(idle and not logged)
+        self.new_captcha.setEnabled(idle and not logged and bool(self.ctx.rfc))
+        self.login_button.setEnabled(
+            idle and not logged and bool(self.ctx.rfc and self.ciec.text() and self.captcha.text().strip())
+        )
+        self.logout_button.setVisible(logged)
+        self.logout_button.setEnabled(idle)
+
+        start, end = _pydate(self.start.date()), _pydate(self.end.date())
+        days = (end - start).days + 1
+        text = f"{days} día(s)"
+        if end == date.today():
+            text += "; hoy se consulta hasta la hora en que presione «Descargar»"
+        if days > 31:
+            text += ". Para periodos largos conviene WebService."
+        self.preview.setText(text + ".")
+        self.download_button.setEnabled(idle and logged and bool(self._directions()))
+        self.cancel_button.setVisible(self._busy)
+
+    def _clear_captcha(self, text: str) -> None:
+        self.captcha_image.setPixmap(QPixmap())
+        self.captcha_image.setText(text)
+        self.captcha.clear()
+        self._update()
+
+    def _log(self, text: str) -> None:
+        self.log.appendPlainText(f"{datetime.now():%H:%M:%S}  {text}")
+        self.ctx.status.emit(text)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.ctx.working.emit(busy)
+        self._update()
+
+    # ------------------------------------------------------------------
+    # Acciones
+    # ------------------------------------------------------------------
+
+    def _load_captcha(self) -> None:
+        self._set_busy(True)
+        self.captcha_image.setText("Abriendo el portal del SAT…")
+        client = self.client
+
+        def done(image: bytes) -> None:
+            self._set_busy(False)
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(image):
+                self._clear_captcha("No se pudo mostrar el captcha; pida otro.")
+                return
+            self.captcha_image.setPixmap(pixmap)
+            self.captcha.clear()
+            self.captcha.setFocus()
+            self.new_captcha.setText("Otro captcha")
+
+        def failed(message: str) -> None:
+            self._set_busy(False)
+            self._clear_captcha("No se pudo abrir el portal del SAT.")
+            self.window.toast.show_message(message, "error")
+
+        run_in_background(client.captcha, done, failed)
+
+    def _login(self) -> None:
+        if not self.login_button.isEnabled():
+            return
+        rfc, ciec, answer = self.ctx.rfc, self.ciec.text(), self.captcha.text()
+        remember = self.remember.isChecked()
+        client = self.client
+        self._set_busy(True)
+        self._log(f"Entrando al portal como {rfc}…")
+
+        def work() -> None:
+            client.login(rfc, ciec, answer)
+
+        def done(_) -> None:
+            credentials = self.ctx.workspace.credentials()
+            if remember:
+                credentials.save_ciec(rfc, ciec)
+            else:
+                credentials.forget_ciec(rfc)
+            self._set_busy(False)
+            self._clear_captcha("Sesión abierta.")
+            self._log("Sesión abierta.")
+
+        def failed(message: str) -> None:
+            self._set_busy(False)
+            self._log(message)
+            self.window.toast.show_message(message, "error")
+            self._load_captcha()  # el captcha ya se usó: se pide otro
+
+        run_in_background(work, done, failed)
+
+    def _logout(self) -> None:
+        client = self.client
+        self.client = self.client_factory()
+        run_in_background(client.logout)
+        self._clear_captcha("Presione «Mostrar captcha» para entrar.")
+        self.new_captcha.setText("Mostrar captcha")
+        self._log("Sesión cerrada.")
+
+    def _cancel(self) -> None:
+        self._stop = True
+        self._log("Deteniendo al terminar el XML en curso…")
+
+    def _download(self) -> None:
+        start, end = _pydate(self.start.date()), _pydate(self.end.date())
+        directions = self._directions()
+        rfc = self.ctx.rfc
+        workspace = self.ctx.workspace
+        client = self.client
+        progress = self._progress
+        self._stop = False
+        self._set_busy(True)
+
+        def work() -> PortalSummary:
+            store = workspace.open_store()
+            try:
+                return download_period(
+                    client,
+                    store,
+                    XmlOrganizer(workspace.cfdi_folder),
+                    rfc,
+                    start,
+                    end,
+                    directions,
+                    progress=progress.message.emit,
+                    cancelled=lambda: self._stop,
+                )
+            finally:
+                store.close()
+
+        def done(summary: PortalSummary) -> None:
+            self._set_busy(False)
+            text = describe(summary)
+            if self._stop:
+                text = "Detenido. " + text
+            self._log(text)
+            for problem in summary.failed[:20]:
+                self._log("  " + problem)
+            self.window.toast.show_message(text, "warn" if summary.failed or summary.capped_days else "ok")
+            self.ctx.data_changed.emit()
+
+        def failed(message: str) -> None:
+            self._set_busy(False)
+            self._log(message)
+            self.window.toast.show_message(message, "error")
+            if not client.logged_in:
+                self._clear_captcha("La sesión terminó; presione «Mostrar captcha» para entrar de nuevo.")
+                self.new_captcha.setText("Mostrar captcha")
+
+        run_in_background(work, done, failed)

@@ -101,6 +101,7 @@ ICONS = {
     "retry": "",
     "search": "",
     "shield": "",
+    "cloud": "\ue753",
     "power": "",
 }
 

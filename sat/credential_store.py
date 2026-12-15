@@ -155,6 +155,35 @@ class CredentialStore:
         self._write(data)
         return True
 
+    # -- contraseña CIEC (para el portal del SAT) -------------------------
+
+    def save_ciec(self, rfc: str, ciec: str) -> None:
+        """Guarda la CIEC protegida con el usuario de Windows (como la e.firma)."""
+
+        data = self._read()
+        item = data.get(rfc.upper())
+        if item is None:
+            raise CredentialError(f"Primero guarde la e.firma de {rfc}.")
+        item["ciec"] = protect(ciec)
+        self._write(data)
+
+    def ciec(self, rfc: str) -> str:
+        """La CIEC guardada, o cadena vacía si no hay."""
+
+        token = self._read().get(rfc.upper(), {}).get("ciec", "")
+        if not token:
+            return ""
+        try:
+            return unprotect(token)
+        except (CredentialError, ValueError):
+            return ""  # se guardó con otro usuario de Windows
+
+    def forget_ciec(self, rfc: str) -> None:
+        data = self._read()
+        item = data.get(rfc.upper())
+        if item and item.pop("ciec", None) is not None:
+            self._write(data)
+
     def load(self, rfc: str) -> Fiel:
         """Abre la e.firma guardada sin pedir nada al usuario."""
 
