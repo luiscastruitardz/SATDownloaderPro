@@ -101,6 +101,7 @@ ICONS = {
     "retry": "",
     "search": "",
     "shield": "",
+    "power": "",
 }
 
 _icon_family: str | None = None
