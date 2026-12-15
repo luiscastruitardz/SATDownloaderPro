@@ -230,8 +230,8 @@ class DownloadsPage(QWidget):
         text += "."
         if end == date.today():
             text += (
-                f" Hoy se pide hasta las {datetime.now():%H:%M}; lo que se timbre después "
-                "se baja en otra descarga."
+                " Hoy se pide hasta la hora en que presione «Descargar»; lo que se timbre "
+                "después se baja en otra descarga."
             )
         if last:
             text += f" {last} ya se pidió una vez: será su última oportunidad."

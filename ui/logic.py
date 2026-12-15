@@ -71,12 +71,12 @@ def split_by_month(start: date, end: date) -> list[tuple[date, date]]:
 
 def period_end(day: date, now: datetime) -> datetime:
     """
-    Fin del periodo de un día: 23:59:59, o un minuto antes de ahora si es
-    hoy (el SAT no acepta una fecha final en el futuro).
+    Fin del periodo de un día: 23:59:59 en días pasados; si es hoy, la hora
+    exacta de la solicitud (pedir hasta 23:59:59 sería pedir el futuro).
     """
 
     if day >= now.date():
-        return (now - timedelta(minutes=1)).replace(second=0, microsecond=0)
+        return now.replace(microsecond=0)
     return datetime.combine(day, time(23, 59, 59))
 
 
