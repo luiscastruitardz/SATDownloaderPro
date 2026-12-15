@@ -1,2 +1,34 @@
 # SATDownloaderPro
 Sistema profesional para descarga masiva de CFDI desde el SAT.
+
+## Instalar
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+## Abrir la aplicación
+
+```powershell
+pythonw app.py
+```
+
+Secciones:
+
+- **Panel**: XML del mes, solicitudes en proceso, descarga automática, vigencia de la e.firma
+  y mapa de cobertura de los últimos 12 meses (clic en un mes abre su carpeta).
+- **Descargar**: periodo rápido (ayer, últimos 7 días, este mes, mes anterior) o personalizado,
+  Recibidos/Emitidos, XML o Metadata. Los periodos largos se parten por mes. Avisa antes de
+  usar la segunda y última oportunidad que da el SAT con los mismos datos. La app verifica
+  y descarga sola cada pocos minutos.
+- **Reportes**: Excel de complementos de pago y de retenciones (PUE por emisión, PPD por pago),
+  con el resumen mensual en pantalla.
+- **Descarga automática**: hora diaria, qué bajar, estado de la tarea de Windows y bitácora.
+- **Empresas y e.firma**: e.firmas guardadas (contraseña cifrada con el usuario de Windows).
+- **Configuración**: carpeta de XML.
+
+La app es para un usuario de Windows en una computadora; maneja varias empresas.
+
+## Línea de comandos
+
+`python scripts/descarga.py --help` hace lo mismo sin ventana (lo usa la descarga automática).

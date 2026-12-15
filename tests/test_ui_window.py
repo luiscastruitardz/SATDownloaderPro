@@ -1,0 +1,168 @@
+"""
+La ventana completa con un SAT simulado: se pide, se verifica y se
+descarga desde el trabajador de las pantallas, y cada pantalla abre.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+try:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+except ImportError:  # pragma: no cover
+    QApplication = None
+
+from core.workspace import Workspace
+from models.enums import DownloadDirection, RequestType, SatRequestState
+from sat.download_response import DownloadResponse
+from tests.test_download_flow import FakeGateway, accepted, cfdi, finished, zip_of
+from tests.test_sat_protocol import PASSWORD, RFC, make_test_fiel_files
+from ui import logic
+
+UUID = "670F25ED-3DF5-4C36-97ED-287CCFAFC7E4"
+
+
+@unittest.skipIf(QApplication is None or sys.platform != "win32", "requiere PySide6 en Windows")
+class WindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        from core import scheduled_task
+
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)  # se registra primero: corre al final
+        root = Path(self._temp.name)
+        self.workspace = Workspace(
+            database_file=root / "data" / "prueba.db",
+            config_file=root / "data" / "config.json",
+            credentials_file=root / "data" / "efirmas.json",
+            lock_file=root / "data" / "descarga.lock",
+            log_file=root / "logs" / "descarga.log",
+            packages_dir=root / "paquetes",
+            default_cfdi_dir=root / "DescargaMasiva",
+        )
+        cer, key = make_test_fiel_files()
+        (root / "firma.cer").write_bytes(cer)
+        (root / "firma.key").write_bytes(key)
+        self.workspace.credentials().save(root / "firma.cer", root / "firma.key", PASSWORD)
+
+        self.gateway = FakeGateway()
+        self.gateway.rfc = RFC
+
+        # Nunca consultar al Programador de tareas real desde las pruebas.
+        self._status = scheduled_task.status
+        scheduled_task.status = lambda: scheduled_task.TaskStatus(exists=False)
+
+    def tearDown(self) -> None:
+        from core import scheduled_task
+
+        scheduled_task.status = self._status
+
+    def _context(self):
+        from ui.context import AppContext
+
+        ctx = AppContext(self.workspace, auto_process=False, gateway_factory=lambda fiel: self.gateway)
+        self.addCleanup(ctx.shutdown)
+        return ctx
+
+    def _direct(self):
+        """Contexto cuyo trabajador se usa en este hilo (más simple de probar)."""
+
+        ctx = self._context()
+        self.addCleanup(ctx.worker.close)  # corre antes que shutdown
+        return ctx
+
+    def test_request_is_checked_and_downloaded_by_the_worker(self):
+        ctx = self._direct()
+        self.assertEqual(ctx.rfc, RFC)
+
+        yesterday = date.today() - timedelta(days=1)
+        requests = logic.build_requests(
+            RFC, yesterday, yesterday, [DownloadDirection.RECEIVED], RequestType.XML
+        )
+        notices = []
+        ctx.worker.notice.connect(lambda text, kind: notices.append((kind, text)))
+
+        self.gateway.request_responses.append(accepted())
+        ctx.worker.submit(RFC, requests)  # en este hilo, para la prueba
+
+        stored = ctx.store.list_requests()[0]
+        self.assertEqual(stored.state, SatRequestState.PENDING)
+        self.assertIn("ok", [kind for kind, _ in notices])
+
+        package = f"{stored.request_id.upper()}_01"
+        self.gateway.verify_responses.append(finished(package, count=1))
+        xml = cfdi(UUID, f"{yesterday:%Y-%m-%d}T10:00:00").replace(
+            b"</cfdi:Comprobante>", b"<!--" + b" " * 800 + b"--></cfdi:Comprobante>"
+        )
+        self.gateway.download_responses[package] = [
+            DownloadResponse(
+                success=True, status_code="5000", package_id=package,
+                content=zip_of({f"{UUID.lower()}.xml": xml}),
+            )
+        ]
+        ctx.store.update_request(stored.request_id, next_check_at=datetime.now() - timedelta(minutes=1))
+        ctx.worker.process_due(RFC)
+
+        stored = ctx.store.get_request(stored.request_id)
+        self.assertEqual(stored.state, SatRequestState.DOWNLOADED)
+        month = f"{yesterday:%Y-%m}"
+        counts = logic.coverage(self.workspace.cfdi_folder, RFC, [month])
+        self.assertEqual(counts[("Recibidos", month)], 1)
+        self.assertFalse(self.workspace.lock_file.exists())
+
+    def test_busy_lock_is_reported_not_raised(self):
+        ctx = self._direct()
+        statuses = []
+        ctx.worker.status.connect(statuses.append)
+
+        with self.workspace.lock():
+            ctx.worker.process_due(RFC)
+
+        self.assertTrue(any("trabajando" in text for text in statuses))
+
+    def test_submit_runs_in_the_worker_thread(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        ctx = self._context()
+        threads = []
+        self.gateway.request = lambda parameters: (
+            threads.append(__import__("threading").current_thread().name) or accepted()
+        )
+        yesterday = date.today() - timedelta(days=1)
+        requests = logic.build_requests(
+            RFC, yesterday, yesterday, [DownloadDirection.RECEIVED], RequestType.XML
+        )
+
+        loop = QEventLoop()
+        ctx.working.connect(lambda busy: None if busy else loop.quit())
+        QTimer.singleShot(10_000, loop.quit)
+        ctx.submit(requests)
+        loop.exec()
+
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], "MainThread")
+        self.assertEqual(ctx.store.list_requests()[0].state, SatRequestState.PENDING)
+
+    def test_every_page_opens(self):
+        from ui.main_window import SECTIONS, MainWindow
+
+        ctx = self._context()
+        window = MainWindow(ctx)
+        for index in range(len(SECTIONS)):
+            window.go(index)
+            self.app.processEvents()
+        self.assertEqual(window.stack.currentIndex(), len(SECTIONS) - 1)
+        window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

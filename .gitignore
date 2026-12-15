@@ -1,0 +1,38 @@
+# Entorno virtual
+.venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Base de datos
+data/*.db
+
+# Configuración local
+data/config.json
+
+# Caché
+data/cache/*
+
+# Logs
+logs/*.log
+
+# Descargas
+downloads/*
+
+# VS Code
+.vscode/
+
+# Windows
+Thumbs.db
+Desktop.ini
+# e.firma / CSD: nunca versionar certificados ni llaves
+certificados/*
+*.cer
+*.key
+
+# e.firmas guardadas (contraseña cifrada) y candado de descarga
+data/efirmas.json
+data/*.tmp
+data/descarga.lock
