@@ -196,7 +196,7 @@ class TestDescargaProgramada(TestDescargaScript):
         self.assertIn("-Daily -At '09:00'", command)
         self.assertIn("-StartWhenAvailable", command)
         self.assertIn("programada", command)
-        self.assertEqual(self.script._schedule_settings().rfc, RFC)
+        self.assertEqual(self.script._schedule_settings().rfcs, [RFC])
 
         code, output = self.run_script("desprogramar")
         self.assertEqual(code, 0, output)
@@ -237,6 +237,43 @@ class TestDescargaProgramada(TestDescargaScript):
 
         log = self.script.LOG_FILE.read_text(encoding="utf-8")
         self.assertEqual(log.count("ya se había pedido, se omite"), 2)
+
+    def test_programar_uses_every_saved_company_by_default(self) -> None:
+        self.save_fiel()
+        code, output = self.run_script("programar")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"Empresa    : {RFC}", output)
+
+        code, output = self.run_script("programar", "--empresas", f"{RFC},CIG170717P5A")
+        self.assertEqual(code, 1)
+        self.assertIn("CIG170717P5A", output)
+
+    def test_company_without_efirma_does_not_stop_the_others(self) -> None:
+        self.save_fiel()
+        config = self.script._read_config()
+        config[self.script.SCHEDULE_KEY] = {
+            "rfcs": ["CIG170717P5A", RFC], "hora": "09:00", "dias_atras": 3,
+            "dia_repaso": 5, "tipos": ["RECIBIDOS:XML"],
+        }
+        self.script._write_config(config)
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(SoapClient, "post", side_effect=fake_sat_xml(itertools.count(1))),
+            mock.patch.object(self.script, "date") as fake_date,
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            fake_date.today.return_value = date(2026, 12, 15)
+            code = self.script.main(["programada"])
+
+        self.assertEqual(code, 0, output.getvalue())
+        log = self.script.LOG_FILE.read_text(encoding="utf-8")
+        self.assertIn("== CIG170717P5A ==", log)
+        self.assertIn("No se puede usar la e.firma de CIG170717P5A", log)
+        self.assertIn(f"== {RFC} ==", log)
+        self.assertIn("Diaria 12/12 a 14/12: aceptada", log)
+        self.assertIn("no quedan solicitudes pendientes", log)
 
 
 if __name__ == "__main__":

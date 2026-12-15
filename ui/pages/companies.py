@@ -263,7 +263,7 @@ class CompaniesPage(QWidget):
         schedule = self.ctx.workspace.schedule_settings()
         extra = (
             "\n\nOjo: la descarga automática usa esta e.firma y dejará de funcionar."
-            if schedule and schedule.rfc == item.rfc else ""
+            if schedule and item.rfc in schedule.rfcs else ""
         )
         answer = QMessageBox.question(
             self,

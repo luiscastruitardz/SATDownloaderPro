@@ -16,6 +16,8 @@ Descripción:
     - Repaso mensual: a partir del día indicado (por defecto el 5), el mes
       anterior completo, una sola vez.
 
+    Se hace lo mismo para cada empresa elegida (cada una con su e.firma).
+
     Nunca repite unos parámetros que ya se pidieron: el SAT solo los acepta
     2 veces de por vida y la segunda se reserva para uso manual.
 ===============================================================================
@@ -36,7 +38,7 @@ DEFAULT_KINDS = (("RECIBIDOS", "XML"),)
 
 @dataclass(slots=True)
 class ScheduleSettings:
-    rfc: str
+    rfcs: list[str]
     hour: str = "09:00"
     lookback_days: int = 3
     sweep_day: int = 5
@@ -44,7 +46,7 @@ class ScheduleSettings:
 
     def to_dict(self) -> dict:
         return {
-            "rfc": self.rfc,
+            "rfcs": list(self.rfcs),
             "hora": self.hour,
             "dias_atras": self.lookback_days,
             "dia_repaso": self.sweep_day,
@@ -54,8 +56,10 @@ class ScheduleSettings:
     @classmethod
     def from_dict(cls, data: dict) -> "ScheduleSettings":
         kinds = [tuple(item.split(":", 1)) for item in data.get("tipos", [])]
+        # Las configuraciones de antes guardaban una sola empresa en "rfc".
+        rfcs = data.get("rfcs") or ([data["rfc"]] if data.get("rfc") else [])
         return cls(
-            rfc=data["rfc"],
+            rfcs=[rfc.strip().upper() for rfc in rfcs],
             hour=data.get("hora", "09:00"),
             lookback_days=int(data.get("dias_atras", 3)),
             sweep_day=int(data.get("dia_repaso", 5)),
@@ -63,6 +67,9 @@ class ScheduleSettings:
         )
 
     def validate(self) -> None:
+        if not self.rfcs:
+            raise ValueError("Elija al menos una empresa.")
+
         try:
             datetime.strptime(self.hour, "%H:%M")
         except ValueError as error:
@@ -100,11 +107,13 @@ def previous_month(today: date) -> tuple[date, date]:
 
 def plan(
     settings: ScheduleSettings,
+    rfc: str,
     today: date,
     last_end: dict[tuple[str, str], datetime | None] | None = None,
 ) -> list[PlannedRequest]:
     """
-    Solicitudes que tocan hoy, antes de revisar si ya se pidieron.
+    Solicitudes de una empresa que tocan hoy, antes de revisar si ya se
+    pidieron.
 
     last_end: por tipo, el fin del último periodo pedido, para cubrir los
     días en que la computadora estuvo apagada.
@@ -131,7 +140,7 @@ def plan(
             PlannedRequest(
                 reason=f"Diaria {start_day:%d/%m} a {yesterday:%d/%m}",
                 parameters=DownloadParameters(
-                    rfc=settings.rfc,
+                    rfc=rfc,
                     start=_day_start(start_day),
                     end=_day_end(yesterday),
                     direction=direction,
@@ -146,7 +155,7 @@ def plan(
                 PlannedRequest(
                     reason=f"Repaso mensual {first:%m/%Y}",
                     parameters=DownloadParameters(
-                        rfc=settings.rfc,
+                        rfc=rfc,
                         start=_day_start(first),
                         end=_day_end(last),
                         direction=direction,
