@@ -47,6 +47,7 @@ from sat.download_flow import (  # noqa: E402
     SatRejectedError,
 )
 from sat.fiel import FielError  # noqa: E402
+from reports.payments_excel import collect_payments, write_excel  # noqa: E402
 from sat.credential_store import CredentialError, CredentialStore  # noqa: E402
 from sat.request_manager import DownloadParameters  # noqa: E402
 from sat.schedule import ScheduleSettings, plan  # noqa: E402
@@ -263,6 +264,40 @@ def cmd_estado(args: argparse.Namespace) -> None:
                 print(f"    Siguiente consulta: {item.next_check_at:%d/%m/%Y %H:%M}")
 
 
+def cmd_excel_pagos(args: argparse.Namespace) -> None:
+    folder = _clean_path(args.carpeta) if args.carpeta else cfdi_folder()
+
+    if not folder.is_dir():
+        raise ValueError(f"No existe la carpeta: {folder}")
+
+    if args.salida:
+        output = _clean_path(args.salida)
+        if output.suffix.lower() != ".xlsx":
+            output = output / f"Complementos_Pago_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    else:
+        output = (
+            cfdi_folder() / "Reportes"
+            / f"Complementos_Pago_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+        )
+
+    print(f"Leyendo XML de: {folder}")
+
+    def progress(number: int, total: int) -> None:
+        if number == total or number % 500 == 0:
+            print(f"  {number} de {total} XML")
+
+    result = collect_payments(folder, args.desde, args.hasta, progress)
+    write_excel(result, output)
+
+    print(f"\nXML leídos              : {result.xml_count}")
+    print(f"Complementos de pago    : {result.payment_files}")
+    if result.skipped_by_date:
+        print(f"Fuera del periodo       : {result.skipped_by_date}")
+    print(f"Renglones (facturas)    : {len(result.rows)}")
+    print(f"XML con error           : {len(result.errors)}")
+    print(f"\nExcel: {output}")
+
+
 # ----------------------------------------------------------------------
 
 
@@ -356,6 +391,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("estado", help="Ver las solicitudes registradas")
 
+    payments = commands.add_parser(
+        "excel-pagos", help="Excel de complementos de pago a partir de los XML"
+    )
+    payments.add_argument(
+        "--carpeta", help="Carpeta con XML (por defecto la de descargas, con subcarpetas)"
+    )
+    payments.add_argument("--salida", help="Archivo .xlsx o carpeta donde dejarlo")
+    payments.add_argument("--desde", type=_date, help="Fecha de emisión desde dd/mm/aaaa")
+    payments.add_argument("--hasta", type=_date, help="Fecha de emisión hasta dd/mm/aaaa")
+
     return parser
 
 
@@ -364,6 +409,7 @@ COMMANDS = {
     "solicitar": cmd_solicitar,
     "procesar": cmd_procesar,
     "estado": cmd_estado,
+    "excel-pagos": cmd_excel_pagos,
 }
 
 
