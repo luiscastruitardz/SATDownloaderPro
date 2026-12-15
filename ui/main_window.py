@@ -14,6 +14,7 @@ Descripción:
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -157,6 +159,20 @@ class MainWindow(QMainWindow):
 
         layout.addStretch()
 
+        exit_button = QPushButton("  Salir")
+        exit_button.setObjectName("navButton")
+        exit_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        exit_button.setToolTip("Cerrar la aplicación (Ctrl+Q)")
+        if theme.glyph("power"):
+            exit_button.setText(f"{theme.glyph('power')}    Salir")
+            exit_button.setStyleSheet(
+                f"font-family: '{theme.icon_family()}', 'Segoe UI Variable Text', 'Segoe UI';"
+            )
+        exit_button.clicked.connect(self.close)
+        layout.addWidget(exit_button)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+        layout.addSpacing(10)
+
         status_row = QHBoxLayout()
         self.status_dot = QLabel("●")
         self.status_dot.setObjectName("statusDot")
@@ -215,6 +231,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(text)
 
     def _set_working(self, working: bool) -> None:
+        self._working = working
         self.status_dot.setStyleSheet(f"color: {theme.AMBER if working else theme.ACCENT};")
         if working:
             self.status_label.setText("Trabajando con el SAT…")
@@ -228,6 +245,16 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event) -> None:
+        if getattr(self, "_working", False):
+            answer = QMessageBox.question(
+                self,
+                "Salir",
+                "La app está trabajando con el SAT. Si sale, termina el paso en curso y "
+                "lo pendiente queda registrado para retomarse después.\n\n¿Salir?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         self.ctx.shutdown()
         super().closeEvent(event)
 
