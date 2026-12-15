@@ -167,6 +167,19 @@ class DownloadFlowTests(unittest.TestCase):
         self.assertEqual(again.next_check_at, self.clock.value + timedelta(minutes=2))
         self.assertIn("Vigente", again.filters)
 
+    def test_cancelled_request_is_no_longer_checked(self):
+        self.gateway.request_responses.append(accepted())
+        stored = self.flow.request(self.params())
+
+        self.assertTrue(self.store.cancel_request(stored.request_id, self.clock.value))
+        self.assertFalse(self.store.cancel_request(stored.request_id, self.clock.value))
+
+        again = self.store.get_request(stored.request_id)
+        self.assertEqual(again.state, SatRequestState.CANCELLED)
+        self.assertEqual(again.state.label, "Cancelada")
+        self.clock.advance(hours=1)
+        self.assertEqual(self.flow.due_requests(), [])
+
     def test_second_identical_request_needs_confirmation_and_third_is_blocked(self):
         self.gateway.request_responses += [accepted("a" * 8), accepted("b" * 8)]
         self.flow.request(self.params())
