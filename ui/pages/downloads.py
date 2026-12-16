@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from models.enums import DownloadDirection, RequestType, SatRequestState
 from ui import logic, theme
 from ui.date_field import DateField
+from ui.filters import FilterRow
 from ui.widgets import Card, PageHeader, PillDelegate
 
 FILTERS = {
@@ -137,7 +138,7 @@ class DownloadsPage(QWidget):
         row.addSpacing(30)
         self.xml = QRadioButton("XML")
         self.xml.setChecked(True)
-        self.metadata = QRadioButton("Metadata (lista, incluye cancelados)")
+        self.metadata = QRadioButton("Metadata")
         kind = QButtonGroup(self)
         kind.addButton(self.xml)
         kind.addButton(self.metadata)
@@ -146,6 +147,17 @@ class DownloadsPage(QWidget):
         row.addStretch()
         for widget in (self.received, self.issued, self.xml, self.metadata):
             widget.toggled.connect(self._update_preview)
+        grid.addLayout(row)
+
+        # Filtros
+        row = QHBoxLayout()
+        caption = QLabel("Filtrar")
+        caption.setFixedWidth(90)
+        caption.setStyleSheet("font-weight: 600;")
+        row.addWidget(caption)
+        self.filters = FilterRow()
+        self.filters.changed.connect(self._update_preview)
+        row.addWidget(self.filters, 1)
         grid.addLayout(row)
 
         # Resumen y botón
@@ -200,7 +212,11 @@ class DownloadsPage(QWidget):
         start, end = _pydate(self.start.date()), _pydate(self.end.date())
         if not self.ctx.rfc or not directions or end < start:
             return []
-        return logic.build_requests(self.ctx.rfc, start, end, directions, kind)
+        return logic.build_requests(
+            self.ctx.rfc, start, end, directions, kind,
+            document_type=self.filters.document_type(),
+            counterpart=self.filters.rfc(),
+        )
 
     def _update_preview(self) -> None:
         start, end = _pydate(self.start.date()), _pydate(self.end.date())
@@ -213,6 +229,8 @@ class DownloadsPage(QWidget):
             problems.append("La fecha final no puede ser después de hoy.")
         if not (self.received.isChecked() or self.issued.isChecked()):
             problems.append("Marque Recibidos, Emitidos o ambos.")
+        if self.filters.problem():
+            problems.append(self.filters.problem())
 
         if problems:
             self.preview.setText(" ".join(problems))
@@ -226,8 +244,12 @@ class DownloadsPage(QWidget):
 
         months = len(logic.split_by_month(start, end))
         text = f"Se mandarán {len(planned)} solicitud(es) al SAT"
-        if months > 1:
+        if months > 1 and self.xml.isChecked():
             text += f" (el periodo se parte en {months} meses para no topar con el límite del SAT)"
+        elif months > 1:
+            text += " (la metadata de todo el periodo va en una sola solicitud)"
+        if self.filters.describe():
+            text += "; " + self.filters.describe()
         text += "."
         if end == date.today():
             text += (

@@ -21,6 +21,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QStandardPaths, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
     QButtonGroup,
     QGridLayout,
     QHBoxLayout,
@@ -33,9 +35,30 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
+from reports import missing_xml, payroll_excel
+from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.widgets import Card, PageHeader, run_in_background
+
+
+def merged_name(paths: list[Path], rfc: str) -> str:
+    """Nombre del Excel unido: lado, RFC y meses que abarca, según las carpetas."""
+
+    sides = {
+        "Recibidos" if "RecibidosMetadata" in path.parts else
+        "Emitidos" if "EmitidosMetadata" in path.parts else "Varios"
+        for path in paths
+    }
+    side = sides.pop() if len(sides) == 1 else "Recibidos y emitidos"
+    months = sorted(
+        path.parent.name for path in paths
+        if len(path.parent.name) == 7 and path.parent.name[4] == "-"
+    )
+    period = ""
+    if months:
+        period = months[0] if months[0] == months[-1] else f"{months[0]} a {months[-1]}"
+    return " ".join(part for part in ("Metadata", side, rfc, period) if part) + ".xlsx"
 
 
 def reports_folder() -> Path:
@@ -57,6 +80,12 @@ def _period_name(start: date, end: date) -> str:
     if start.day == 1 and (end + timedelta(days=1)).day == 1 and start.strftime("%Y-%m") == end.strftime("%Y-%m"):
         return f"{start:%Y-%m}"
     return f"{start:%Y%m%d}-{end:%Y%m%d}"
+
+
+def _short(value: str) -> str:
+    """«2026-12-16» → «16/12/2026»."""
+
+    return f"{value[8:10]}/{value[5:7]}/{value[:4]}" if len(value) >= 10 else value
 
 
 def _money(value: Decimal) -> str:
@@ -216,12 +245,56 @@ class ReportsPage(QWidget):
         self.summary_box.setSpacing(14)
         self.withholdings.body.addLayout(self.summary_box)
         layout.addWidget(self.withholdings)
+
+        # Nóminas
+        self.payroll = ReportCard(
+            "Nóminas",
+            "Un renglón por recibo de nómina emitido, con cada percepción, deducción y otro "
+            "pago en su columna, más las hojas «Validaciones» y «Catalogos». Periodo por la "
+            "fecha del CFDI.",
+            "Generar Excel",
+        )
+        self.payroll.run.clicked.connect(self._payroll)
+        layout.addWidget(self.payroll)
+
+        # XML faltantes
+        self.missing = ReportCard(
+            "XML faltantes contra la metadata",
+            "Cruza la metadata guardada de la empresa (Recibidos y Emitidos) con los XML "
+            "descargados y lista los folios del periodo que no tienen su XML, vigentes y "
+            "cancelados. Periodo por la fecha de emisión.",
+            "Validar y generar Excel",
+        )
+        self.missing.run.clicked.connect(self._missing)
+        layout.addWidget(self.missing)
+
+        # Metadata a Excel
+        self.metadata = ReportCard(
+            "Metadata a Excel",
+            "Convierte archivos de metadata (.txt) ya guardados en Excel, separados por «~» "
+            "en columnas. El Excel queda junto a cada archivo, con el mismo nombre. "
+            "Las metadatas nuevas ya se convierten solas al descargarlas.",
+            "Elegir archivos…",
+        )
+        self.metadata.period.hide()
+        self.merge = QCheckBox("Unir los archivos elegidos en un solo Excel (sin repetir folios)")
+        self.merge.setChecked(True)
+        self.merge.setToolTip(
+            "Por ejemplo, los 12 meses del año en un archivo. Se guarda en la carpeta de reportes."
+        )
+        self.metadata.options.addWidget(self.merge)
+        self.metadata.options.addStretch()
+        self.metadata.run.clicked.connect(self._metadata)
+        layout.addWidget(self.metadata)
         layout.addStretch()
 
     def refresh(self) -> None:
         enabled = bool(self.ctx.rfc)
         self.payments.run.setEnabled(enabled)
         self.withholdings.run.setEnabled(enabled)
+        self.metadata.run.setEnabled(enabled)
+        self.payroll.run.setEnabled(enabled)
+        self.missing.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -262,6 +335,129 @@ class ReportsPage(QWidget):
             self.payments.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payments.finished(self._error(message), error=True))
+
+    def _payroll(self) -> None:
+        start, end = self.payroll.period.period()
+        rfc = self.ctx.rfc
+        folder = self._side_folder("Emitidos")
+        output = reports_folder() / f"Nominas {rfc} {_period_name(start, end)}.xlsx"
+        if not folder.exists():
+            self.payroll.finished(f"No hay XML emitidos en {folder}.", error=True)
+            return
+        self.payroll.working(f"Leyendo XML emitidos de {folder}…")
+
+        def job():
+            result = payroll_excel.collect_payroll(folder, start, end)
+            payroll_excel.write_excel(result, output)
+            return result
+
+        def done(result) -> None:
+            if not result.rows:
+                self.payroll.finished(
+                    f"No hay recibos de nómina en el periodo ({result.xml_count:,} XML leídos).",
+                    output, error=True,
+                )
+                return
+            text = f"{len(result.rows):,} recibos de nómina de {result.xml_count:,} XML leídos."
+            if result.validations:
+                text += f" {len(result.validations):,} aviso(s) en la hoja «Validaciones»."
+            if result.copies:
+                text += f" Se omitieron {len(result.copies):,} copia(s) de XML ya leídos."
+            if result.errors:
+                text += f" {len(result.errors):,} archivo(s) no se pudieron leer (hoja «Errores»)."
+            self.payroll.finished(text, output)
+
+        run_in_background(job, done, lambda message: self.payroll.finished(self._error(message), error=True))
+
+    def _missing(self) -> None:
+        start, end = self.missing.period.period()
+        rfc = self.ctx.rfc
+        base = self.ctx.workspace.cfdi_folder
+        output = reports_folder() / f"XML faltantes {rfc} {_period_name(start, end)}.xlsx"
+        self.missing.working("Leyendo la metadata y los XML descargados…")
+
+        def job():
+            results = missing_xml.check_missing(base, rfc, start, end)
+            missing_xml.write_excel(results, output)
+            return results
+
+        def done(results) -> None:
+            if not any(item.metadata_files for item in results):
+                self.missing.finished(
+                    "No hay metadata guardada de esta empresa. Descárgala primero "
+                    "(Descarga masiva o WebService, opción Metadata).",
+                    error=True,
+                )
+                return
+            parts = []
+            for item in results:
+                if not item.metadata_files:
+                    parts.append(f"{item.direction}: sin metadata guardada")
+                elif not item.in_metadata:
+                    parts.append(f"{item.direction}: la metadata no tiene folios del periodo")
+                else:
+                    parts.append(
+                        f"{item.direction}: faltan {len(item.missing_valid):,} vigentes y "
+                        f"{len(item.missing_cancelled):,} cancelados de {item.in_metadata:,} "
+                        f"(metadata del {_short(item.first)} al {_short(item.last)})"
+                    )
+            missing = sum(len(item.missing_valid) for item in results)
+            self.missing.finished(". ".join(parts) + ".", output, error=missing > 0)
+
+        run_in_background(job, done, lambda message: self.missing.finished(self._error(message), error=True))
+
+    def _metadata(self) -> None:
+        base = self.ctx.workspace.cfdi_folder
+        start = base / "RecibidosMetadata" / self.ctx.rfc
+        while not start.exists() and start != base.parent:
+            start = start.parent
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Archivos de metadata", str(start), "Metadata del SAT (*.txt)"
+        )
+        if not files:
+            return
+        if self.merge.isChecked() and len(files) > 1:
+            self._merge_metadata(files)
+            return
+        self.metadata.working(f"Convirtiendo {len(files)} archivo(s)…")
+
+        def job():
+            done_files, problems = [], []
+            for name in files:
+                try:
+                    done_files.append(metadata_to_excel(name))
+                except Exception as error:  # noqa: BLE001 - se informa por archivo
+                    problems.append(f"{Path(name).name}: {error}")
+            return done_files, problems
+
+        def done(result) -> None:
+            outputs, problems = result
+            text = f"{len(outputs)} Excel generado(s) junto a sus archivos."
+            if problems:
+                text += " No se pudo con: " + "; ".join(problems[:5])
+            self.metadata.finished(text, outputs[0] if outputs else None, error=not outputs)
+
+        run_in_background(job, done, lambda message: self.metadata.finished(self._error(message), error=True))
+
+    def _merge_metadata(self, files: list[str]) -> None:
+        paths = [Path(name) for name in files]
+        output = reports_folder() / merged_name(paths, self.ctx.rfc)
+        self.metadata.working(f"Uniendo {len(paths)} archivos…")
+
+        def done(result) -> None:
+            text = f"{result.rows:,} CFDI de {result.files} archivos en un solo Excel"
+            if result.cancelled:
+                text += f" ({result.cancelled:,} cancelados)"
+            text += "."
+            if result.repeated:
+                text += f" {result.repeated:,} renglones repetidos se tomaron una sola vez."
+            self.metadata.finished(text, result.output)
+
+        run_in_background(
+            lambda: merge_metadata(paths, output),
+            done,
+            lambda message: self.metadata.finished(self._error(message), error=True),
+        )
 
     def _withholdings(self) -> None:
         start, end = self.withholdings.period.period()

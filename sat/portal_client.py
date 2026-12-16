@@ -63,6 +63,8 @@ CAPTIONS = {
     "total": "Total",
     "effect": "Efecto del Comprobante",
     "status": "Estado del Comprobante",
+    "pac": "PAC que Certificó",
+    "cancelled_at": "Fecha de Cancelación",
 }
 
 _XML_LINK = re.compile(r"AccionCfdi\('([^']*)'\s*,\s*'Recuperacion'\)")
@@ -93,6 +95,9 @@ class PortalRow:
     effect: str
     status: str
     xml_url: str
+    pac: str = ""
+    certified_at: datetime | None = None
+    cancelled_at: datetime | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -223,6 +228,9 @@ def result_rows(body: str) -> list[PortalRow]:
                 effect=value("effect"),
                 status=value("status"),
                 xml_url=link,
+                pac=value("pac"),
+                certified_at=_parse_datetime(value("certified_at")),
+                cancelled_at=_parse_datetime(value("cancelled_at")),
             )
         )
     return found

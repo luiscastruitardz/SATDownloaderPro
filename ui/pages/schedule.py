@@ -13,11 +13,15 @@ Descripción:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from PySide6.QtCore import QTime, Qt
+from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
+    QHeaderView,
+    QTableView,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -44,6 +48,8 @@ KINDS = (
 
 LOG_LINES = 60
 
+HISTORY_COLUMNS = ("Día", "Descarga programada", "Recibidos", "Emitidos", "Detalle")
+
 
 class SchedulePage(QWidget):
     def __init__(self, ctx, window) -> None:
@@ -68,6 +74,8 @@ class SchedulePage(QWidget):
         row.addWidget(self._status_card(), 2)
         layout.addLayout(row)
 
+        layout.addWidget(self._history_card())
+
         log = Card("Bitácora de la última corrida")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -75,6 +83,63 @@ class SchedulePage(QWidget):
         log.body.addWidget(self.log)
         layout.addWidget(log)
         layout.addStretch()
+
+    def _history_card(self) -> Card:
+        card = Card(
+            "Validación por día (últimos 30 días)",
+            "Por cada día: si corrió la descarga programada y si los XML de ese día quedaron "
+            "completos, por WebService o por Descarga masiva. El número es cuántos XML hay "
+            "guardados con esa fecha de emisión.",
+        )
+        self.history_model = QStandardItemModel(0, len(HISTORY_COLUMNS))
+        self.history_model.setHorizontalHeaderLabels(HISTORY_COLUMNS)
+        self.history = QTableView()
+        self.history.setModel(self.history_model)
+        self.history.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.history.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.history.setAlternatingRowColors(True)
+        self.history.verticalHeader().setVisible(False)
+        self.history.setWordWrap(False)
+        self.history.setMinimumHeight(330)
+        card.body.addWidget(self.history)
+        return card
+
+    def _load_history(self) -> None:
+        self.history_model.setRowCount(0)
+        if not self.ctx.rfc:
+            return
+        colors = {
+            logic.COMPLETE: theme.GREEN,
+            logic.IN_PROGRESS: theme.BLUE,
+            logic.PARTIAL: theme.AMBER,
+            logic.MISSING: theme.RED,
+            logic.UNCONFIRMED: theme.MUTED,
+        }
+        try:
+            log_text = self.ctx.workspace.log_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = ""
+        for check in logic.day_history(self.ctx.store, self.ctx.rfc, date.today(), log_text=log_text):
+            run = QStandardItem(check.run)
+            if check.run_ok is True:
+                run.setForeground(QColor(theme.GREEN))
+            elif check.run_ok is False:
+                run.setForeground(QColor(theme.AMBER if "avisos" in check.run else theme.RED))
+            else:
+                run.setForeground(QColor(theme.MUTED))
+            cells = [QStandardItem(logic.fmt_date(check.day)), run]
+            for state, count in ((check.received, check.received_count), (check.issued, check.issued_count)):
+                item = QStandardItem(f"{state} · {count} XML")
+                item.setForeground(QColor(colors[state]))
+                cells.append(item)
+            cells.append(QStandardItem(check.detail))
+            self.history_model.appendRow(cells)
+
+        header = self.history.horizontalHeader()
+        for column in range(len(HISTORY_COLUMNS) - 1):
+            self.history.resizeColumnToContents(column)
+            self.history.setColumnWidth(column, self.history.columnWidth(column) + 24)
+        header.setSectionResizeMode(len(HISTORY_COLUMNS) - 1, QHeaderView.ResizeMode.Stretch)
 
     def _settings_card(self) -> Card:
         card = Card("Qué y cuándo")
@@ -177,6 +242,7 @@ class SchedulePage(QWidget):
             box.setChecked(key in [tuple(k) for k in settings.kinds])
         self.save_button.setEnabled(bool(saved))
         self._load_log()
+        self._load_history()
         self._load_status()
 
     def _fill_companies(self, saved, chosen: list[str]) -> None:

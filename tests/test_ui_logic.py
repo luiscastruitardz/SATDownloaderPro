@@ -33,6 +33,23 @@ class PeriodTests(unittest.TestCase):
         self.assertEqual(requests[0].start, datetime(2026, 12, 15, 0, 0, 0))
         self.assertEqual(requests[0].end, datetime(2026, 12, 15, 11, 42, 37))
 
+    def test_filters_go_into_the_request_and_survive_a_retry(self):
+        from models.enums import DocumentType
+        from sat.download_flow import _filters
+
+        request = logic.build_requests(
+            "CLA240930JS9", date(2026, 12, 1), date(2026, 12, 10),
+            [DownloadDirection.RECEIVED], RequestType.XML,
+            now=datetime(2026, 12, 15), document_type=DocumentType.PAGO, counterpart="EKU9003173C9",
+        )[0]
+        self.assertEqual(request.document_type, DocumentType.PAGO)
+        self.assertEqual(request.counterparts, ["EKU9003173C9"])
+
+        self.assertEqual(
+            logic.saved_filters(_filters(request)), (DocumentType.PAGO, ["EKU9003173C9"])
+        )
+        self.assertEqual(logic.saved_filters("Estado Todos"), (None, []))
+
     def test_past_days_still_end_at_midnight(self):
         now = datetime(2026, 12, 15, 11, 42)
         self.assertEqual(logic.period_end(date(2026, 12, 14), now), datetime(2026, 12, 14, 23, 59, 59))

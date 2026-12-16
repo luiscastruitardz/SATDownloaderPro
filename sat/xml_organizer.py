@@ -23,6 +23,7 @@ Descripción:
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import tempfile
@@ -171,6 +172,21 @@ def _write_new(target: Path, content: bytes) -> bool:
     return True
 
 
+def metadata_excel_beside(target: Path) -> Path | None:
+    """Excel de la metadata junto al .txt; si falla, el .txt queda igual."""
+
+    excel = target.with_suffix(".xlsx")
+    if excel.exists():
+        return excel
+    try:
+        from reports.metadata_excel import metadata_to_excel
+
+        return metadata_to_excel(target, excel)
+    except Exception:  # noqa: BLE001 - el Excel es un extra; el .txt ya quedó
+        logging.getLogger(__name__).exception("No se pudo crear el Excel de %s", target)
+        return None
+
+
 def _safe_name(name: str) -> str:
     cleaned = _SAFE_NAME.sub("_", Path(name).name).strip("._")
     return cleaned or "archivo"
@@ -301,7 +317,9 @@ class XmlOrganizer:
         if number:
             name = f"{name}_{number}"
 
-        month = period[0] if period else datetime.now()
+        # La metadata va en la carpeta del último mes del periodo pedido.
+        month = period[1] if period else datetime.now()
         target = self.metadata_folder(rfc, direction, month) / f"{name}.txt"
         _write_new(target, content)
         result.metadata.append(target)
+        metadata_excel_beside(target)
