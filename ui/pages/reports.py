@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports import payroll_excel
+from reports import missing_xml, payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
@@ -80,6 +80,12 @@ def _period_name(start: date, end: date) -> str:
     if start.day == 1 and (end + timedelta(days=1)).day == 1 and start.strftime("%Y-%m") == end.strftime("%Y-%m"):
         return f"{start:%Y-%m}"
     return f"{start:%Y%m%d}-{end:%Y%m%d}"
+
+
+def _short(value: str) -> str:
+    """«2026-12-16» → «16/12/2026»."""
+
+    return f"{value[8:10]}/{value[5:7]}/{value[:4]}" if len(value) >= 10 else value
 
 
 def _money(value: Decimal) -> str:
@@ -251,6 +257,17 @@ class ReportsPage(QWidget):
         self.payroll.run.clicked.connect(self._payroll)
         layout.addWidget(self.payroll)
 
+        # XML faltantes
+        self.missing = ReportCard(
+            "XML faltantes contra la metadata",
+            "Cruza la metadata guardada de la empresa (Recibidos y Emitidos) con los XML "
+            "descargados y lista los folios del periodo que no tienen su XML, vigentes y "
+            "cancelados. Periodo por la fecha de emisión.",
+            "Validar y generar Excel",
+        )
+        self.missing.run.clicked.connect(self._missing)
+        layout.addWidget(self.missing)
+
         # Metadata a Excel
         self.metadata = ReportCard(
             "Metadata a Excel",
@@ -277,6 +294,7 @@ class ReportsPage(QWidget):
         self.withholdings.run.setEnabled(enabled)
         self.metadata.run.setEnabled(enabled)
         self.payroll.run.setEnabled(enabled)
+        self.missing.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -350,6 +368,43 @@ class ReportsPage(QWidget):
             self.payroll.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payroll.finished(self._error(message), error=True))
+
+    def _missing(self) -> None:
+        start, end = self.missing.period.period()
+        rfc = self.ctx.rfc
+        base = self.ctx.workspace.cfdi_folder
+        output = reports_folder() / f"XML faltantes {rfc} {_period_name(start, end)}.xlsx"
+        self.missing.working("Leyendo la metadata y los XML descargados…")
+
+        def job():
+            results = missing_xml.check_missing(base, rfc, start, end)
+            missing_xml.write_excel(results, output)
+            return results
+
+        def done(results) -> None:
+            if not any(item.metadata_files for item in results):
+                self.missing.finished(
+                    "No hay metadata guardada de esta empresa. Descárgala primero "
+                    "(Descarga masiva o WebService, opción Metadata).",
+                    error=True,
+                )
+                return
+            parts = []
+            for item in results:
+                if not item.metadata_files:
+                    parts.append(f"{item.direction}: sin metadata guardada")
+                elif not item.in_metadata:
+                    parts.append(f"{item.direction}: la metadata no tiene folios del periodo")
+                else:
+                    parts.append(
+                        f"{item.direction}: faltan {len(item.missing_valid):,} vigentes y "
+                        f"{len(item.missing_cancelled):,} cancelados de {item.in_metadata:,} "
+                        f"(metadata del {_short(item.first)} al {_short(item.last)})"
+                    )
+            missing = sum(len(item.missing_valid) for item in results)
+            self.missing.finished(". ".join(parts) + ".", output, error=missing > 0)
+
+        run_in_background(job, done, lambda message: self.missing.finished(self._error(message), error=True))
 
     def _metadata(self) -> None:
         base = self.ctx.workspace.cfdi_folder
