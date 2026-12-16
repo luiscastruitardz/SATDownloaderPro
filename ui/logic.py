@@ -184,6 +184,27 @@ def last_months(today: date, count: int = 12) -> list[str]:
     return list(reversed(months))
 
 
+def year_months(year: int) -> list[str]:
+    return [f"{year:04d}-{month:02d}" for month in range(1, 13)]
+
+
+def coverage_years(base: Path, rfc: str, today: date) -> list[int]:
+    """Años con carpetas de XML (AAAA-MM) de la empresa, del más reciente al más antiguo."""
+
+    years = {today.year}
+    for side in SIDE_FOLDER.values():
+        folder = base / side / rfc
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if entry.is_dir() and len(name) == 7 and name[4] == "-" and name[:4].isdigit():
+                        years.add(int(name[:4]))
+        except OSError:
+            continue
+    return sorted(years, reverse=True)
+
+
 def count_xml(folder: Path) -> int:
     try:
         with os.scandir(folder) as entries:

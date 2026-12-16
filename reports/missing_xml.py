@@ -163,6 +163,39 @@ def check_side(base: Path, rfc: str, direction: str, start: date, end: date) -> 
     return result
 
 
+@dataclass(slots=True)
+class MonthCheck:
+    """Validación de un mes: CFDI vigentes en la metadata y cuántos no tienen XML."""
+
+    valid: int = 0
+    missing: int = 0
+
+
+def month_checks(base: Path | str, rfc: str, months: list[str]) -> dict[tuple[str, str], MonthCheck]:
+    """
+    (lado, "AAAA-MM") -> MonthCheck, solo con CFDI vigentes (sin cancelados).
+    Un mes sin folios vigentes en la metadata no aparece.
+    """
+
+    base = Path(base)
+    wanted = set(months)
+    checks: dict[tuple[str, str], MonthCheck] = {}
+    for direction in DIRECTIONS:
+        _, metadata = saved_metadata(base / f"{direction}Metadata" / rfc)
+        downloaded = None
+        for uuid, row in metadata.items():
+            month = str(row.get("FechaEmision", ""))[:7]
+            if month not in wanted or str(row.get("Estatus", "")).strip() != "1":
+                continue
+            if downloaded is None:
+                downloaded = downloaded_xml(base / direction / rfc)
+            entry = checks.setdefault((direction, month), MonthCheck())
+            entry.valid += 1
+            if uuid not in downloaded:
+                entry.missing += 1
+    return checks
+
+
 def check_missing(base: Path | str, rfc: str, start: date, end: date) -> list[SideResult]:
     return [check_side(Path(base), rfc, direction, start, end) for direction in DIRECTIONS]
 
