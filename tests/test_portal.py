@@ -216,7 +216,7 @@ class DownloadPeriodTests(unittest.TestCase):
         names = sorted(path.name for path in summary.metadata_files if path.suffix == ".txt")
         self.assertEqual(names, ["portal_2026-11-29_al_2026-12-02_100000.txt"])
         txt = [p for p in summary.metadata_files if p.suffix == ".txt"][0]
-        self.assertEqual(txt.parent.name, "2026-11")
+        self.assertEqual(txt.parent.name, "2026-12")  # último mes del periodo
         self.assertEqual(len(txt.read_text(encoding="utf-8").splitlines()), 1 + 8)
 
     def test_complete_day_is_marked_as_covered(self):

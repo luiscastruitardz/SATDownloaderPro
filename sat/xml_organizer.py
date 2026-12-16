@@ -317,7 +317,8 @@ class XmlOrganizer:
         if number:
             name = f"{name}_{number}"
 
-        month = period[0] if period else datetime.now()
+        # La metadata va en la carpeta del último mes del periodo pedido.
+        month = period[1] if period else datetime.now()
         target = self.metadata_folder(rfc, direction, month) / f"{name}.txt"
         _write_new(target, content)
         result.metadata.append(target)

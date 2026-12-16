@@ -418,6 +418,15 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(result.metadata, [expected])
         self.assertEqual(expected.read_bytes(), b"Uuid~RfcEmisor\n")
 
+    def test_metadata_of_several_months_goes_to_the_last_month(self):
+        package = zip_of({"datos.txt": b"Uuid~RfcEmisor\n"})
+        result = self.organizer.organize(
+            package, RFC, DownloadDirection.ISSUED, "ANUAL_01",
+            period=(datetime(2026, 1, 1), datetime(2026, 12, 16, 12, 0)),
+        )
+        expected = self.base / "EmitidosMetadata" / RFC / "2026-12" / "ANUAL_01.txt"
+        self.assertEqual(result.metadata, [expected])
+
     def test_unreadable_xml_is_kept_aside(self):
         package = zip_of({"../../malo.xml": b"<no es cfdi>"})
         result = self.organizer.organize(

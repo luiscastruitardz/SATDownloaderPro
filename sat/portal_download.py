@@ -157,7 +157,8 @@ def download_period(
             for (first_day, last_day, rows) in months.values():
                 if not rows:
                     continue
-                target = organizer.metadata_folder(rfc, direction, first_day) / (
+                # En la carpeta del último mes del periodo pedido.
+                target = organizer.metadata_folder(rfc, direction, last_day) / (
                     f"portal_{first_day:%Y-%m-%d}_al_{last_day:%Y-%m-%d}_{now:%H%M%S}.txt"
                 )
                 _write_new(target, metadata_text(rows).encode("utf-8"))
