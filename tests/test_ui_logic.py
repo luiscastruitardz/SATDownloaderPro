@@ -116,6 +116,17 @@ class PeriodTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_year_months_and_years(self):
+        import tempfile
+        self.assertEqual(logic.year_months(2025)[0], "2025-01")
+        self.assertEqual(logic.year_months(2025)[-1], "2025-12")
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / "Recibidos" / "AAA010101AAA" / "2024-05").mkdir(parents=True)
+            (base / "Emitidos" / "AAA010101AAA" / "2025-01").mkdir(parents=True)
+            (base / "Emitidos" / "AAA010101AAA" / "Sin clasificar").mkdir(parents=True)
+            self.assertEqual(logic.coverage_years(base, "AAA010101AAA", date(2026, 12, 16)), [2026, 2025, 2024])
+
     def test_last_months_ends_in_current_month(self):
         months = logic.last_months(date(2026, 2, 10), 4)
         self.assertEqual(months, ["2025-11", "2025-12", "2026-01", "2026-02"])

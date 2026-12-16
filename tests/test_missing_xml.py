@@ -81,6 +81,21 @@ class MissingXmlTests(unittest.TestCase):
             ["Abril 2026", "Emitidos", 0, 0, 0, 1, 0, 1, 100.5, 0],
         ])
 
+    def test_month_checks_without_cancelled(self):
+        self.metadata("r.txt", [
+            line(U[0], "2026-03-02T10:00:00"),
+            line(U[1], "2026-03-05T10:00:00"),
+            line(U[2], "2026-03-06T10:00:00", "0"),   # cancelado: no cuenta
+            line(U[3], "2026-04-01T10:00:00"),
+        ])
+        self.xml(f"{U[0]}.xml", U[0], month="2026-03")
+        self.xml(f"{U[3]}.xml", U[3], month="2026-04")
+        checks = missing_xml.month_checks(self.base, RFC, ["2026-03", "2026-04", "2026-05"])
+        self.assertEqual((checks[("Recibidos", "2026-03")].valid, checks[("Recibidos", "2026-03")].missing), (2, 1))
+        self.assertEqual(checks[("Recibidos", "2026-04")].missing, 0)
+        self.assertNotIn(("Recibidos", "2026-05"), checks)
+        self.assertNotIn(("Emitidos", "2026-03"), checks)
+
     def test_excel(self):
         self.metadata("m.txt", [line(U[1], "2026-12-02T10:00:00")], direction="Emitidos")
         results = missing_xml.check_missing(self.base, RFC, date(2026, 12, 1), date(2026, 12, 31))
