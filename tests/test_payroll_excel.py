@@ -65,6 +65,10 @@ class PayrollTests(unittest.TestCase):
         self.assertEqual(row["DED - Seguro social"], 599.61)
         self.assertEqual(row["OP - Subsidio - SubsidioCausado"], 12.5)
         self.assertEqual(row["Archivo XML"], "a.xml")
+        self.assertEqual(result.columns[22:25], ["Total Gravados", "Total Exentos", "Total Perce"])
+        self.assertEqual(row["Total Gravados"], 2522.73)
+        self.assertEqual(row["Total Exentos"], 0.0)
+        self.assertEqual(row["Total Perce"], 2522.73)
         self.assertEqual(result.validations, [])
 
     def test_validations_and_period(self):

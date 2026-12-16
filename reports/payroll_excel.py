@@ -12,8 +12,9 @@ Descripción:
     «Catalogos».
 
     Replica C:\\Nominas\\extractor_datos_nomina_xml.py: mismas columnas,
-    mismo orden, mismos valores y mismas validaciones. La diferencia es que
-    aquí se elige el periodo (por la fecha del CFDI) y la empresa.
+    mismo orden, mismos valores y mismas validaciones, más las columnas
+    «Total Gravados», «Total Exentos» y «Total Perce» del reporte de ejemplo.
+    Aquí se elige el periodo (por la fecha del CFDI) y la empresa.
 ===============================================================================
 """
 
@@ -135,10 +136,19 @@ def read_payroll(path: Path, content: bytes | None = None) -> dict | None:
         ),
     }
 
+    # Totales que en el ejemplo se agregaron a mano en Excel: suma de todas
+    # las percepciones gravadas, de las exentas y de ambas.
+    data["Total Gravados"] = 0.00
+    data["Total Exentos"] = 0.00
+    data["Total Perce"] = 0.00
+
     for item in root.xpath(".//nomina12:Percepcion", namespaces=NS):
         concept = item.get("Concepto", "Sin concepto")
         taxed = _number(item.get("ImporteGravado", "0.00"))
         exempt = _number(item.get("ImporteExento", "0.00"))
+        data["Total Gravados"] += taxed
+        data["Total Exentos"] += exempt
+        data["Total Perce"] += taxed + exempt
         data[f"PER - {concept} - Total"] = taxed + exempt
         data[f"PER - {concept} - Gravado"] = taxed
         data[f"PER - {concept} - Exento"] = exempt
@@ -153,6 +163,8 @@ def read_payroll(path: Path, content: bytes | None = None) -> dict | None:
         if subsidy:
             data[f"OP - {concept} - SubsidioCausado"] = _number(subsidy)
 
+    for name in ("Total Gravados", "Total Exentos", "Total Perce"):
+        data[name] = round(data[name], 2)
     return data
 
 
