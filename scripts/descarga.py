@@ -498,18 +498,27 @@ def _scheduled_run(today: date) -> None:
 
     with _Lock(), _open_store() as store:
         flows = []
+        runs: dict[str, dict] = {}
 
         for rfc in settings.rfcs:
             print(f"\n== {rfc} ==")
+            run = {"id": store.start_scheduled_run(rfc, datetime.now()), "requested": 0,
+                   "skipped": 0, "problems": []}
+            runs[rfc] = run
             try:
                 fiel = _credentials().load(rfc)
             except (CredentialError, FielError) as error:
                 print(f"No se puede usar la e.firma de {rfc}: {error}")
+                store.finish_scheduled_run(
+                    run["id"], "Falló", f"No se pudo usar la e.firma: {error}"
+                )
+                del runs[rfc]
                 continue
 
             days_left = (fiel.valid_until.date() - today).days
             if days_left <= 30:
                 print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
+                run["problems"].append(f"La e.firma vence en {days_left} días")
 
             flow = _flow(args=None, store=store, fiel=fiel)
             flows.append(flow)
@@ -525,24 +534,46 @@ def _scheduled_run(today: date) -> None:
                 for planned in plan(settings, rfc, today, last_end):
                     if flow.uses_left(planned.parameters) < 2:
                         print(f"{planned.reason}: ya se había pedido, se omite.")
+                        run["skipped"] += 1
                         continue
 
                     try:
                         stored = flow.request(planned.parameters)
                     except SatRejectedError as error:
                         print(f"{planned.reason}: {error}")
+                        run["problems"].append(f"{planned.reason}: {error}")
                         continue
 
+                    run["requested"] += 1
                     print(f"{planned.reason}: aceptada ({stored.request_id}).")
             except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
                 # Lo pedido queda registrado; las demás empresas siguen.
                 print(f"Error con el SAT para {rfc}: {error}")
+                run["problems"].append(f"Error con el SAT: {error}")
 
         if not flows:
             raise ValueError("Ninguna empresa de la descarga programada tiene e.firma utilizable.")
 
         deadline = datetime.combine(today, time(SCHEDULED_DEADLINE_HOUR, 0))
-        _wait(flows, until=deadline, quiet=True)
+        failure = ""
+        try:
+            _wait(flows, until=deadline, quiet=True)
+        except Exception as error:
+            failure = str(error) or error.__class__.__name__
+            raise
+        finally:
+            for rfc, run in runs.items():
+                pending = sum(1 for item in store.open_requests() if item.rfc == rfc)
+                problems = list(run["problems"])
+                if pending:
+                    problems.append(f"{pending} solicitud(es) siguen en el SAT; se terminan después")
+                if failure:
+                    problems.append(failure)
+                result = "Falló" if failure else ("Con avisos" if problems else "Completa")
+                store.finish_scheduled_run(
+                    run["id"], result, "; ".join(problems),
+                    requested=run["requested"], skipped=run["skipped"],
+                )
 
 
 # ----------------------------------------------------------------------

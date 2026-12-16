@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -51,7 +52,16 @@ def _pydate(value: QDate) -> date:
     return date(value.year(), value.month(), value.day())
 
 
-def describe(summary: PortalSummary) -> str:
+def describe(summary: PortalSummary, metadata: bool = False) -> str:
+    if metadata:
+        text = (
+            f"Listo: metadata de {summary.found} CFDI ({summary.cancelled} cancelado(s)) "
+            f"en {sum(1 for p in summary.metadata_files if p.suffix == '.txt')} archivo(s) "
+            "de texto, cada uno con su Excel."
+        )
+        if summary.capped_days:
+            text += " Atención: en " + ", ".join(summary.capped_days) + " el portal no dejó ver todo."
+        return text
     parts = [f"{summary.new} XML nuevo(s)"]
     if summary.already:
         parts.append(f"{summary.already} ya estaban")
@@ -207,6 +217,16 @@ class PortalPage(QWidget):
         self.issued = QCheckBox("Emitidos")
         self.issued.setChecked(True)
         for widget in (self.received, self.issued):
+            widget.toggled.connect(self._update)
+            row.addWidget(widget)
+        row.addSpacing(30)
+        self.xml = QRadioButton("XML")
+        self.xml.setChecked(True)
+        self.metadata = QRadioButton("Metadata (lista, incluye cancelados)")
+        kind = QButtonGroup(self)
+        kind.addButton(self.xml)
+        kind.addButton(self.metadata)
+        for widget in (self.xml, self.metadata):
             widget.toggled.connect(self._update)
             row.addWidget(widget)
         row.addStretch()
@@ -426,6 +446,7 @@ class PortalPage(QWidget):
         directions = self._directions()
         document_type = self.filters.document_type()
         counterpart = self.filters.rfc()
+        metadata = self.metadata.isChecked()
         rfc = self.ctx.rfc
         workspace = self.ctx.workspace
         client = self.client
@@ -448,16 +469,19 @@ class PortalPage(QWidget):
                     cancelled=lambda: self._stop,
                     document_type=document_type,
                     counterpart=counterpart,
+                    metadata=metadata,
                 )
             finally:
                 store.close()
 
         def done(summary: PortalSummary) -> None:
             self._set_busy(False)
-            text = describe(summary)
+            text = describe(summary, metadata)
             if self._stop:
                 text = "Detenido. " + text
             self._log(text)
+            for path in summary.metadata_files:
+                self._log(f"  {path}")
             for problem in summary.failed[:20]:
                 self._log("  " + problem)
             self.window.toast.show_message(text, "warn" if summary.failed or summary.capped_days else "ok")

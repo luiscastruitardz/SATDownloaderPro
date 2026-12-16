@@ -10,7 +10,8 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from database.download_store import DownloadStore
-from models.enums import DocumentType, DownloadDirection
+from models.enums import DocumentType, DownloadDirection, RequestType
+from sat import portal_download
 from sat import portal_client as portal
 from sat.portal_client import PortalClient, PortalLoginError, PortalRow
 from sat.portal_download import day_ranges, download_period
@@ -173,6 +174,83 @@ class DownloadPeriodTests(unittest.TestCase):
             now=datetime(2026, 12, 15, 12, 0, 0),
             **filters,
         )
+
+    def test_metadata_has_valid_and_cancelled_and_no_xml(self):
+        client = FakeClient(self.rows)
+        summary = self.run_download(client, metadata=True)
+
+        self.assertEqual(client.downloads, [])
+        self.assertEqual((summary.found, summary.cancelled), (2, 1))
+        files = [path for path in summary.metadata_files if path.suffix == ".txt"]
+        self.assertEqual(len(files), 1)
+        excel = files[0].with_suffix(".xlsx")
+        self.assertIn(excel, summary.metadata_files)
+        from openpyxl import load_workbook
+
+        book = load_workbook(excel)
+        sheet = book["Metadata"]
+        self.assertEqual(sheet.cell(1, 1).value, "Uuid")
+        self.assertEqual(sheet.max_row, 3)  # encabezado, vigente y cancelado
+        self.assertEqual(sheet.cell(2, 9).value, 116.0)
+        self.assertEqual(sheet.cell(2, 7).value, datetime(2026, 12, 15, 10, 20, 30))
+        self.assertEqual([sheet.cell(r, 11).value for r in (2, 3)], [1, 0])
+        self.assertEqual(sheet.cell(1, 6).value, "RfcPac")
+        self.assertEqual(sheet.cell(2, 7).number_format, "dd/mm/yyyy hh:mm")
+        self.assertEqual(sheet.cell(2, 9).number_format, "#,##0.00")
+        book.close()
+        self.assertIn("RecibidosMetadata", str(files[0]))
+        lines = files[0].read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], portal_download.METADATA_HEADER)
+        fields = [line.split("~") for line in lines[1:]]
+        self.assertEqual([f[0] for f in fields], [UUID_A, UUID_B])
+        self.assertEqual([f[10] for f in fields], ["1", "0"])  # vigente y cancelado
+        self.assertEqual([f[9] for f in fields], ["I", "N"])
+        self.assertEqual(fields[0][8], "116.00")
+
+    def test_complete_day_is_marked_as_covered(self):
+        self.run_download(FakeClient(self.rows))
+        covered = self.store.covered_days(RFC, date(2026, 12, 15), date(2026, 12, 15))
+        self.assertEqual(
+            covered[(DownloadDirection.RECEIVED, RequestType.XML, "2026-12-15")],
+            datetime(2026, 12, 15, 12, 0, 0),
+        )
+        # Una descarga filtrada no cuenta como día completo.
+        self.store._connection.execute("DELETE FROM covered_days")
+        self.run_download(FakeClient(self.rows), document_type=DocumentType.PAGO)
+        self.assertEqual(self.store.covered_days(RFC, date(2026, 12, 1), date(2026, 12, 31)), {})
+
+    def test_day_history(self):
+        from ui import logic
+
+        self.run_download(FakeClient(self.rows))
+        run = self.store.start_scheduled_run(RFC, datetime(2026, 12, 15, 9, 0))
+        self.store.finish_scheduled_run(run, "Completa", requested=2)
+
+        checks = logic.day_history(
+            self.store, RFC, date(2026, 12, 15), now=datetime(2026, 12, 15, 12, 30), days=3
+        )
+        today, yesterday = checks[0], checks[1]
+        self.assertEqual(today.run, "09:00 · Completa")
+        self.assertEqual(today.received, logic.COMPLETE)
+        self.assertEqual(today.received_count, 1)
+        self.assertEqual(today.issued, logic.COMPLETE)  # el portal no mostró emitidos
+        self.assertEqual(yesterday.run, "No corrió")
+        self.assertEqual(yesterday.received, logic.MISSING)
+
+    def test_runs_before_the_table_come_from_the_log(self):
+        from ui import logic
+
+        log = (
+            "===== Descarga programada 14/12/2026 09:00 =====\n\n== CLA240930JS9 ==\n"
+            "Diaria: aceptada\n\nTerminado: no quedan solicitudes pendientes.\n\n"
+            "===== Descarga programada 15/12/2026 09:00 =====\n\n== CIG170717P5A ==\nx\n"
+        )
+        self.assertEqual(logic.log_runs(log, RFC), {"2026-12-14": ("09:00", True)})
+        checks = logic.day_history(
+            self.store, RFC, date(2026, 12, 15), now=datetime(2026, 12, 15, 12, 30), days=2, log_text=log
+        )
+        self.assertEqual(checks[1].run, "09:00 · Completa (bitácora)")
+        self.assertEqual(checks[0].run, "No corrió")
 
     def test_filter_by_type(self):
         summary = self.run_download(FakeClient(self.rows), document_type=DocumentType.NOMINA)

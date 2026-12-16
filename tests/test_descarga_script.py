@@ -238,6 +238,14 @@ class TestDescargaProgramada(TestDescargaScript):
         log = self.script.LOG_FILE.read_text(encoding="utf-8")
         self.assertEqual(log.count("ya se había pedido, se omite"), 2)
 
+        # Cada corrida queda registrada por empresa para validarla después.
+        with self.script._open_store() as store:
+            rows = store._connection.execute(
+                "SELECT result, requested, skipped FROM scheduled_runs WHERE rfc = ? ORDER BY run_id",
+                (RFC,),
+            ).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("Completa", 2, 0), ("Completa", 0, 2)])
+
     def test_programar_uses_every_saved_company_by_default(self) -> None:
         self.save_fiel()
         code, output = self.run_script("programar")

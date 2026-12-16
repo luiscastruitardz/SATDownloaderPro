@@ -19,12 +19,13 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Callable
 
 from database.download_store import DownloadStore, StoredCfdi
-from models.enums import DocumentType, DownloadDirection
+from models.enums import DocumentType, DownloadDirection, RequestType
 from sat.portal_client import PortalClient, PortalError, PortalSessionExpired
-from sat.xml_organizer import XmlOrganizer
+from sat.xml_organizer import XmlOrganizer, _write_new, metadata_excel_beside
 
 PACKAGE_ID = "portal"
 
@@ -37,6 +38,7 @@ class PortalSummary:
     cancelled: int = 0
     failed: list[str] = field(default_factory=list)
     capped_days: list[str] = field(default_factory=list)
+    metadata_files: list[Path] = field(default_factory=list)
 
 
 def day_ranges(start: date, end: date, now: datetime) -> list[tuple[datetime, datetime]]:
@@ -81,6 +83,49 @@ def matches(row, direction: DownloadDirection, document_type, counterpart: str) 
     return True
 
 
+METADATA_HEADER = (
+    "Uuid~RfcEmisor~NombreEmisor~RfcReceptor~NombreReceptor~RfcPac~FechaEmision~"
+    "FechaCertificacionSat~Monto~EfectoComprobante~Estatus~FechaCancelacion"
+)
+
+_EFFECT_LETTER = {"ingreso": "I", "egreso": "E", "traslado": "T", "nomina": "N", "pago": "P"}
+
+
+def _sat_datetime(value: datetime | None) -> str:
+    return f"{value:%Y-%m-%d %H:%M:%S}" if value else ""
+
+
+def _amount(text: str) -> str:
+    cleaned = text.replace("$", "").replace(",", "").strip()
+    return cleaned
+
+
+def metadata_text(rows) -> str:
+    """Renglones del portal en el mismo formato que la metadata del servicio web."""
+
+    lines = [METADATA_HEADER]
+    for row in rows:
+        lines.append(
+            "~".join(
+                (
+                    row.uuid.upper(),
+                    row.issuer_rfc,
+                    row.issuer_name,
+                    row.receiver_rfc,
+                    row.receiver_name,
+                    row.pac,
+                    _sat_datetime(row.issued_at),
+                    _sat_datetime(row.certified_at),
+                    _amount(row.total),
+                    _EFFECT_LETTER.get(_plain(row.effect), row.effect),
+                    "0" if row.cancelled else "1",
+                    _sat_datetime(row.cancelled_at),
+                )
+            )
+        )
+    return "\r\n".join(lines) + "\r\n"
+
+
 def download_period(
     client: PortalClient,
     store: DownloadStore,
@@ -94,6 +139,7 @@ def download_period(
     now: datetime | None = None,
     document_type: DocumentType | None = None,
     counterpart: str = "",
+    metadata: bool = False,
 ) -> PortalSummary:
     now = now or datetime.now()
     summary = PortalSummary()
@@ -111,6 +157,23 @@ def download_period(
             if capped:
                 summary.capped_days.append(f"{first:%d/%m/%Y}")
             summary.found += len(rows)
+            whole_day = not (capped or document_type or counterpart)
+            kind = RequestType.METADATA if metadata else RequestType.XML
+
+            if metadata:
+                summary.cancelled += sum(1 for row in rows if row.cancelled)
+                target = organizer.metadata_folder(rfc, direction, first) / (
+                    f"portal_{first:%Y-%m-%d}_{now:%H%M%S}.txt"
+                )
+                if rows:
+                    _write_new(target, metadata_text(rows).encode("utf-8"))
+                    summary.metadata_files.append(target)
+                    excel = metadata_excel_beside(target)
+                    if excel:
+                        summary.metadata_files.append(excel)
+                if whole_day:
+                    store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")
+                continue
 
             pending = []
             for row in rows:
@@ -159,5 +222,11 @@ def download_period(
                         summary.already += 1
                 if result.unsorted:
                     summary.failed.append(f"{row.uuid}: el XML no se pudo leer")
+                    whole_day = False
+
+            if whole_day and not any(
+                problem.split(":")[0] in {row.uuid for row in pending} for problem in summary.failed
+            ):
+                store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")
 
     return summary

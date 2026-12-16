@@ -15,11 +15,12 @@ Descripción:
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from models.enums import DocumentType, DownloadDirection, RequestType
+from models.enums import DocumentType, DownloadDirection, RequestType, SatRequestState
 from sat.download_flow import SAT_LIFETIME_LIMIT, fingerprint
 from sat.request_manager import DownloadParameters, RequestManager
 
@@ -267,3 +268,140 @@ def describe_request(stored) -> str:
     if counterparts:
         text += f" · RFC {', '.join(counterparts)}"
     return text
+
+
+# ----------------------------------------------------------------------
+# Validación por día
+# ----------------------------------------------------------------------
+
+COMPLETE = "Completo"
+IN_PROGRESS = "En proceso"
+PARTIAL = "Parcial"
+MISSING = "Sin descargar"
+UNCONFIRMED = "Sin confirmar"
+"""Hay XML de ese día, pero ninguna descarga registrada lo revisó completo."""
+
+_RUN_HEADER = re.compile(r"^===== Descarga programada (\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}) =====", re.M)
+
+
+def log_runs(text: str, rfc: str) -> dict[str, tuple[str, bool]]:
+    """
+    Corridas programadas según la bitácora (para días antes del registro en
+    la base): {'AAAA-MM-DD': (hora de la primera corrida, terminó sin pendientes)}.
+    """
+
+    runs: dict[str, tuple[str, bool]] = {}
+    headers = list(_RUN_HEADER.finditer(text or ""))
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        block = text[header.end():end]
+        if f"== {rfc} ==" not in block:
+            continue
+        day = f"{header.group(3)}-{header.group(2)}-{header.group(1)}"
+        ok = "no quedan solicitudes pendientes" in block and f"No se puede usar la e.firma de {rfc}" not in block
+        if day in runs:
+            runs[day] = (runs[day][0], runs[day][1] or ok)
+        else:
+            runs[day] = (header.group(4), ok)
+    return runs
+
+
+@dataclass(slots=True)
+class DayCheck:
+    day: date
+    run: str
+    run_ok: bool | None
+    received: str
+    issued: str
+    received_count: int
+    issued_count: int
+    detail: str
+
+
+def _day_state(store_requests, covered, direction, day: date, now: datetime) -> tuple[str, str]:
+    """Estado de un día para recibidos o emitidos XML y quién lo cubrió."""
+
+    first = datetime.combine(day, time(0, 0, 0))
+    last = datetime.combine(day, time(23, 59, 58))  # «Pedir de nuevo» termina 1 s antes
+    if day >= now.date():
+        last = now - timedelta(hours=1)
+
+    portal_until = covered.get((direction, RequestType.XML, day.isoformat()))
+    if portal_until and portal_until >= last:
+        return COMPLETE, "portal"
+
+    state = None
+    for request in store_requests:
+        if request.direction is not direction or request.request_type is not RequestType.XML:
+            continue
+        document_type, counterparts = saved_filters(request.filters)
+        if document_type or counterparts:
+            continue  # una descarga filtrada no cubre el día completo
+        if request.start_at > first or request.end_at < last:
+            continue
+        if request.state in (SatRequestState.DOWNLOADED, SatRequestState.EMPTY):
+            return COMPLETE, "WebService"
+        if request.state.is_open:
+            state = IN_PROGRESS
+    if state:
+        return state, "WebService"
+    if portal_until:
+        return PARTIAL, "portal"
+    return MISSING, ""
+
+
+def day_history(
+    store, rfc: str, today: date, now: datetime | None = None, days: int = 30, log_text: str = ""
+) -> list[DayCheck]:
+    """Últimos días, del más reciente al más antiguo: corrida programada y cobertura."""
+
+    now = now or datetime.now()
+    since = today - timedelta(days=days - 1)
+    runs = store.scheduled_runs(rfc, since)
+    from_log = log_runs(log_text, rfc)
+    covered = store.covered_days(rfc, since, today)
+    counts = store.cfdi_per_day(rfc, since, today)
+    requests = store.requests_between(
+        rfc, datetime.combine(since, time(0, 0)), datetime.combine(today, time(23, 59, 59))
+    )
+
+    checks = []
+    for offset in range(days):
+        day = today - timedelta(days=offset)
+        run = runs.get(day.isoformat())
+        if run:
+            started = datetime.fromisoformat(run["started_at"])
+            run_text = f"{started:%H:%M} · {run['result']}"
+            run_ok = run["result"] == "Completa"
+            detail = run["detail"]
+        elif day.isoformat() in from_log:
+            hour, ok = from_log[day.isoformat()]
+            run_text = f"{hour} · " + ("Completa" if ok else "Corrió") + " (bitácora)"
+            run_ok, detail = (True if ok else None), ""
+        else:
+            run_text, run_ok, detail = "No corrió", None, ""
+
+        received, received_by = _day_state(requests, covered, DownloadDirection.RECEIVED, day, now)
+        issued, issued_by = _day_state(requests, covered, DownloadDirection.ISSUED, day, now)
+        received_count = counts.get((DownloadDirection.RECEIVED, day.isoformat()), 0)
+        issued_count = counts.get((DownloadDirection.ISSUED, day.isoformat()), 0)
+        if received == MISSING and received_count:
+            received = UNCONFIRMED
+        if issued == MISSING and issued_count:
+            issued = UNCONFIRMED
+        sources = sorted({item for item in (received_by, issued_by) if item})
+        if sources and not detail:
+            detail = "Cubierto por " + " y ".join(sources)
+        checks.append(
+            DayCheck(
+                day=day,
+                run=run_text,
+                run_ok=run_ok,
+                received=received,
+                issued=issued,
+                received_count=received_count,
+                issued_count=issued_count,
+                detail=detail,
+            )
+        )
+    return checks
