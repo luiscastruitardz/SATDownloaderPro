@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
+from reports import payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
@@ -239,6 +240,17 @@ class ReportsPage(QWidget):
         self.withholdings.body.addLayout(self.summary_box)
         layout.addWidget(self.withholdings)
 
+        # Nóminas
+        self.payroll = ReportCard(
+            "Nóminas",
+            "Un renglón por recibo de nómina emitido, con cada percepción, deducción y otro "
+            "pago en su columna, más las hojas «Validaciones» y «Catalogos». Periodo por la "
+            "fecha del CFDI.",
+            "Generar Excel",
+        )
+        self.payroll.run.clicked.connect(self._payroll)
+        layout.addWidget(self.payroll)
+
         # Metadata a Excel
         self.metadata = ReportCard(
             "Metadata a Excel",
@@ -264,6 +276,7 @@ class ReportsPage(QWidget):
         self.payments.run.setEnabled(enabled)
         self.withholdings.run.setEnabled(enabled)
         self.metadata.run.setEnabled(enabled)
+        self.payroll.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -304,6 +317,39 @@ class ReportsPage(QWidget):
             self.payments.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payments.finished(self._error(message), error=True))
+
+    def _payroll(self) -> None:
+        start, end = self.payroll.period.period()
+        rfc = self.ctx.rfc
+        folder = self._side_folder("Emitidos")
+        output = reports_folder() / f"Nominas {rfc} {_period_name(start, end)}.xlsx"
+        if not folder.exists():
+            self.payroll.finished(f"No hay XML emitidos en {folder}.", error=True)
+            return
+        self.payroll.working(f"Leyendo XML emitidos de {folder}…")
+
+        def job():
+            result = payroll_excel.collect_payroll(folder, start, end)
+            payroll_excel.write_excel(result, output)
+            return result
+
+        def done(result) -> None:
+            if not result.rows:
+                self.payroll.finished(
+                    f"No hay recibos de nómina en el periodo ({result.xml_count:,} XML leídos).",
+                    output, error=True,
+                )
+                return
+            text = f"{len(result.rows):,} recibos de nómina de {result.xml_count:,} XML leídos."
+            if result.validations:
+                text += f" {len(result.validations):,} aviso(s) en la hoja «Validaciones»."
+            if result.copies:
+                text += f" Se omitieron {len(result.copies):,} copia(s) de XML ya leídos."
+            if result.errors:
+                text += f" {len(result.errors):,} archivo(s) no se pudieron leer (hoja «Errores»)."
+            self.payroll.finished(text, output)
+
+        run_in_background(job, done, lambda message: self.payroll.finished(self._error(message), error=True))
 
     def _metadata(self) -> None:
         base = self.ctx.workspace.cfdi_folder
