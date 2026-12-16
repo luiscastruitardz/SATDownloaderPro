@@ -84,7 +84,7 @@ def matches(row, direction: DownloadDirection, document_type, counterpart: str) 
 
 
 METADATA_HEADER = (
-    "Uuid~RfcEmisor~NombreEmisor~RfcReceptor~NombreReceptor~RfcPac~FechaEmision~"
+    "Uuid~RfcEmisor~NombreEmisor~RfcReceptor~NombreReceptor~PacCertifico~FechaEmision~"
     "FechaCertificacionSat~Monto~EfectoComprobante~Estatus~FechaCancelacion"
 )
 
@@ -104,7 +104,7 @@ def metadata_text(rows) -> str:
     """Renglones del portal en el mismo formato que la metadata del servicio web."""
 
     lines = [METADATA_HEADER]
-    for row in rows:
+    for row in sorted(rows, key=lambda item: (item.issued_at or datetime.min, item.uuid)):
         lines.append(
             "~".join(
                 (
@@ -146,87 +146,108 @@ def download_period(
     names = {DownloadDirection.RECEIVED: "recibidos", DownloadDirection.ISSUED: "emitidos"}
 
     for direction in directions:
-        for first, last in day_ranges(start, end, now):
-            if cancelled():
-                return summary
-            progress(f"Consultando {names[direction]} del {first:%d/%m/%Y}…")
-            rows, capped = client.search_day(direction, first, last)
-            rows = [
-                row for row in rows if matches(row, direction, document_type, counterpart)
-            ]
-            if capped:
-                summary.capped_days.append(f"{first:%d/%m/%Y}")
-            summary.found += len(rows)
-            whole_day = not (capped or document_type or counterpart)
-            kind = RequestType.METADATA if metadata else RequestType.XML
-
-            if metadata:
-                summary.cancelled += sum(1 for row in rows if row.cancelled)
-                target = organizer.metadata_folder(rfc, direction, first) / (
-                    f"portal_{first:%Y-%m-%d}_{now:%H%M%S}.txt"
+        # Metadata: un archivo por mes del periodo, con todos sus días.
+        months: dict[str, list] = {}
+        try:
+            _direction_days(
+                client, store, organizer, rfc, direction, start, end, now, summary, names,
+                progress, cancelled, document_type, counterpart, metadata, months,
+            )
+        finally:
+            for (first_day, last_day, rows) in months.values():
+                if not rows:
+                    continue
+                target = organizer.metadata_folder(rfc, direction, first_day) / (
+                    f"portal_{first_day:%Y-%m-%d}_al_{last_day:%Y-%m-%d}_{now:%H%M%S}.txt"
                 )
-                if rows:
-                    _write_new(target, metadata_text(rows).encode("utf-8"))
-                    summary.metadata_files.append(target)
-                    excel = metadata_excel_beside(target)
-                    if excel:
-                        summary.metadata_files.append(excel)
-                if whole_day:
-                    store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")
-                continue
-
-            pending = []
-            for row in rows:
-                if row.cancelled or not row.xml_url:
-                    summary.cancelled += 1
-                    continue
-                issued = row.issued_at or first
-                target = organizer.cfdi_path(rfc, direction, issued, row.uuid)
-                if target.exists():
-                    summary.already += 1
-                    continue
-                pending.append(row)
-
-            for number, row in enumerate(pending, 1):
-                if cancelled():
-                    return summary
-                progress(
-                    f"Bajando {names[direction]} del {first:%d/%m/%Y}: {number} de {len(pending)}…"
-                )
-                try:
-                    content = client.download_xml(row.xml_url)
-                except PortalSessionExpired:
-                    raise
-                except (PortalError, OSError) as error:
-                    summary.failed.append(f"{row.uuid}: {error}")
-                    continue
-
-                result = organizer.save_xml(content, f"{row.uuid}.xml", rfc, direction)
-                for saved in result.cfdis:
-                    store.add_cfdi(
-                        StoredCfdi(
-                            uuid=saved.info.uuid,
-                            rfc=rfc,
-                            direction=direction,
-                            issue_date=saved.info.issue_date,
-                            issuer_rfc=saved.info.issuer_rfc,
-                            receiver_rfc=saved.info.receiver_rfc,
-                            path=str(saved.path),
-                            package_id=PACKAGE_ID,
-                            saved_at=datetime.now(),
-                        )
-                    )
-                    if saved.is_new:
-                        summary.new += 1
-                    else:
-                        summary.already += 1
-                if result.unsorted:
-                    summary.failed.append(f"{row.uuid}: el XML no se pudo leer")
-                    whole_day = False
-
-            if whole_day and not any(
-                problem.split(":")[0] in {row.uuid for row in pending} for problem in summary.failed
-            ):
-                store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")
+                _write_new(target, metadata_text(rows).encode("utf-8"))
+                summary.metadata_files.append(target)
+                excel = metadata_excel_beside(target)
+                if excel:
+                    summary.metadata_files.append(excel)
+        if cancelled():
+            return summary
 
     return summary
+
+
+def _direction_days(
+    client, store, organizer, rfc, direction, start, end, now, summary, names,
+    progress, cancelled, document_type, counterpart, metadata, months,
+) -> None:
+    for first, last in day_ranges(start, end, now):
+        if cancelled():
+            return
+        progress(f"Consultando {names[direction]} del {first:%d/%m/%Y}…")
+        rows, capped = client.search_day(direction, first, last)
+        rows = [
+            row for row in rows if matches(row, direction, document_type, counterpart)
+        ]
+        if capped:
+            summary.capped_days.append(f"{first:%d/%m/%Y}")
+        summary.found += len(rows)
+        whole_day = not (capped or document_type or counterpart)
+        kind = RequestType.METADATA if metadata else RequestType.XML
+
+        if metadata:
+            summary.cancelled += sum(1 for row in rows if row.cancelled)
+            group = months.setdefault(f"{first:%Y-%m}", [first, first, []])
+            group[1] = first
+            group[2].extend(rows)
+            if whole_day:
+                store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")
+            continue
+
+        pending = []
+        for row in rows:
+            if row.cancelled or not row.xml_url:
+                summary.cancelled += 1
+                continue
+            issued = row.issued_at or first
+            target = organizer.cfdi_path(rfc, direction, issued, row.uuid)
+            if target.exists():
+                summary.already += 1
+                continue
+            pending.append(row)
+
+        for number, row in enumerate(pending, 1):
+            if cancelled():
+                return
+            progress(
+                f"Bajando {names[direction]} del {first:%d/%m/%Y}: {number} de {len(pending)}…"
+            )
+            try:
+                content = client.download_xml(row.xml_url)
+            except PortalSessionExpired:
+                raise
+            except (PortalError, OSError) as error:
+                summary.failed.append(f"{row.uuid}: {error}")
+                continue
+
+            result = organizer.save_xml(content, f"{row.uuid}.xml", rfc, direction)
+            for saved in result.cfdis:
+                store.add_cfdi(
+                    StoredCfdi(
+                        uuid=saved.info.uuid,
+                        rfc=rfc,
+                        direction=direction,
+                        issue_date=saved.info.issue_date,
+                        issuer_rfc=saved.info.issuer_rfc,
+                        receiver_rfc=saved.info.receiver_rfc,
+                        path=str(saved.path),
+                        package_id=PACKAGE_ID,
+                        saved_at=datetime.now(),
+                    )
+                )
+                if saved.is_new:
+                    summary.new += 1
+                else:
+                    summary.already += 1
+            if result.unsorted:
+                summary.failed.append(f"{row.uuid}: el XML no se pudo leer")
+                whole_day = False
+
+        if whole_day and not any(
+            problem.split(":")[0] in {row.uuid for row in pending} for problem in summary.failed
+        ):
+            store.mark_covered(rfc, direction, kind, first.date(), last, len(rows), "portal")

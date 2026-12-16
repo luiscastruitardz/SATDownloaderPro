@@ -194,7 +194,7 @@ class DownloadPeriodTests(unittest.TestCase):
         self.assertEqual(sheet.cell(2, 9).value, 116.0)
         self.assertEqual(sheet.cell(2, 7).value, datetime(2026, 12, 15, 10, 20, 30))
         self.assertEqual([sheet.cell(r, 11).value for r in (2, 3)], [1, 0])
-        self.assertEqual(sheet.cell(1, 6).value, "RfcPac")
+        self.assertEqual(sheet.cell(1, 6).value, "PacCertifico")
         self.assertEqual(sheet.cell(2, 7).number_format, "dd/mm/yyyy hh:mm")
         self.assertEqual(sheet.cell(2, 9).number_format, "#,##0.00")
         book.close()
@@ -206,6 +206,20 @@ class DownloadPeriodTests(unittest.TestCase):
         self.assertEqual([f[10] for f in fields], ["1", "0"])  # vigente y cancelado
         self.assertEqual([f[9] for f in fields], ["I", "N"])
         self.assertEqual(fields[0][8], "116.00")
+
+    def test_metadata_of_several_days_goes_in_one_file_per_month(self):
+        summary = download_period(
+            FakeClient(self.rows), self.store, self.organizer, RFC,
+            date(2026, 11, 29), date(2026, 12, 2), [DownloadDirection.RECEIVED],
+            now=datetime(2026, 12, 16, 10, 0), metadata=True,
+        )
+        names = sorted(path.name for path in summary.metadata_files if path.suffix == ".txt")
+        self.assertEqual(
+            names,
+            ["portal_2026-11-29_al_2026-11-30_100000.txt", "portal_2026-12-01_al_2026-12-02_100000.txt"],
+        )
+        december = [p for p in summary.metadata_files if p.name.startswith("portal_2026-12")][0]
+        self.assertEqual(len(december.read_text(encoding="utf-8").splitlines()), 1 + 4)
 
     def test_complete_day_is_marked_as_covered(self):
         self.run_download(FakeClient(self.rows))
