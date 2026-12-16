@@ -32,6 +32,10 @@ DIRECTIONS = ("Recibidos", "Emitidos")
 _UUID_NAME = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 _UUID_ATTR = re.compile(rb'UUID\s*=\s*["\']([0-9A-Fa-f-]{36})["\']')
 
+TYPES = {"I": "Ingreso", "E": "Egreso", "N": "Nómina", "P": "Pago", "T": "Traslado"}
+MONTH_NAMES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto",
+               "Septiembre", "Octubre", "Noviembre", "Diciembre"]
+
 COLUMNS = [
     "Uuid", "RfcEmisor", "NombreEmisor", "RfcReceptor", "NombreReceptor", "FechaEmision",
     "Monto", "EfectoComprobante", "Estatus", "FechaCancelacion",
@@ -174,6 +178,72 @@ def _header(sheet, widths) -> None:
     sheet.auto_filter.ref = sheet.dimensions
 
 
+def month_summary(results: list[SideResult]) -> list[list]:
+    """
+    Faltantes por mes y tipo: un renglón por mes y Recibidos/Emitidos con los
+    vigentes de cada tipo de comprobante, su total y monto, y los cancelados.
+    """
+
+    table: dict[tuple[str, str], dict] = {}
+    for item in results:
+        for row in item.missing:
+            month = str(row.get("FechaEmision", ""))[:7]
+            entry = table.setdefault(
+                (month, item.direction),
+                {"types": dict.fromkeys(TYPES.values(), 0), "valid": 0, "amount": 0.0, "cancelled": 0},
+            )
+            if str(row.get("Estatus", "")).strip() != "1":
+                entry["cancelled"] += 1
+                continue
+            kind = TYPES.get(str(row.get("EfectoComprobante", "")).strip().upper())
+            if kind:
+                entry["types"][kind] += 1
+            entry["valid"] += 1
+            try:
+                entry["amount"] += float(row.get("Monto") or 0)
+            except ValueError:
+                pass
+
+    order = {name: number for number, name in enumerate(DIRECTIONS)}
+    lines = []
+    for (month, direction), entry in sorted(table.items(), key=lambda item: (item[0][0], order[item[0][1]])):
+        try:
+            label = f"{MONTH_NAMES[int(month[5:7]) - 1]} {month[:4]}"
+        except (ValueError, IndexError):
+            label = month
+        lines.append(
+            [label, direction, *entry["types"].values(), entry["valid"], round(entry["amount"], 2), entry["cancelled"]]
+        )
+    return lines
+
+
+def _write_month_summary(book, results: list[SideResult]) -> None:
+    sheet = book.create_sheet("Faltantes por mes", 1)
+    header = ["Mes", "Tipo", *TYPES.values(), "Total vigentes", "Monto vigentes", "Cancelados"]
+    sheet.append(header)
+    lines = month_summary(results)
+    for line in lines:
+        sheet.append(line)
+    if lines:
+        last = len(lines) + 1
+        total = ["Total", ""]
+        for column in range(3, len(header) + 1):
+            letter = sheet.cell(1, column).column_letter
+            total.append(f"=SUBTOTAL(109,{letter}2:{letter}{last})")
+        sheet.append(total)
+        for cell in sheet[last + 1]:
+            cell.font = Font(bold=True)
+    money = header.index("Monto vigentes") + 1
+    for cells in sheet.iter_rows(min_row=2):
+        cells[money - 1].number_format = "#,##0.00"
+        for cell in cells[2:]:
+            if cell.column != money:
+                cell.number_format = "#,##0"
+    _header(sheet, [16, 12, 10, 10, 10, 10, 10, 15, 18, 12])
+    if lines:
+        sheet.auto_filter.ref = f"A1:J{len(lines) + 1}"
+
+
 def write_excel(results: list[SideResult], output: Path | str) -> Path:
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +261,7 @@ def write_excel(results: list[SideResult], output: Path | str) -> Path:
             len(item.without_metadata),
         ])
     _header(sheet, [12, 20, 26, 12, 12, 12, 16, 18, 18])
+    _write_month_summary(book, results)
 
     for item in results:
         sheet = book.create_sheet(f"Faltan {item.direction}")

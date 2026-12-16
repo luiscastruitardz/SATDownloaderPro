@@ -66,12 +66,30 @@ class MissingXmlTests(unittest.TestCase):
         self.assertEqual([p.name for p in received.without_metadata], [f"{U[5]}.xml"])
         self.assertEqual(issued.metadata_files, 0)
 
+    def test_month_summary(self):
+        self.metadata("m.txt", [
+            line(U[0], "2026-03-02T10:00:00"),
+            line(U[1], "2026-03-05T10:00:00").replace("~I~", "~N~"),
+            line(U[2], "2026-03-06T10:00:00", "0"),
+            line(U[3], "2026-04-01T10:00:00").replace("~I~", "~P~"),
+        ], direction="Emitidos")
+        self.metadata("r.txt", [line(U[4], "2026-03-09T10:00:00")])
+        results = missing_xml.check_missing(self.base, RFC, date(2026, 1, 1), date(2026, 12, 31))
+        self.assertEqual(missing_xml.month_summary(results), [
+            ["Marzo 2026", "Recibidos", 1, 0, 0, 0, 0, 1, 100.5, 0],
+            ["Marzo 2026", "Emitidos", 1, 0, 1, 0, 0, 2, 201.0, 1],
+            ["Abril 2026", "Emitidos", 0, 0, 0, 1, 0, 1, 100.5, 0],
+        ])
+
     def test_excel(self):
         self.metadata("m.txt", [line(U[1], "2026-12-02T10:00:00")], direction="Emitidos")
         results = missing_xml.check_missing(self.base, RFC, date(2026, 12, 1), date(2026, 12, 31))
         output = missing_xml.write_excel(results, self.base / "out.xlsx")
         book = load_workbook(output)
-        self.assertEqual(book.sheetnames, ["Resumen", "Faltan Recibidos", "Faltan Emitidos"])
+        self.assertEqual(book.sheetnames, ["Resumen", "Faltantes por mes", "Faltan Recibidos", "Faltan Emitidos"])
+        months = book["Faltantes por mes"]
+        self.assertEqual([c.value for c in months[2]], ["Diciembre 2026", "Emitidos", 1, 0, 0, 0, 0, 1, 100.5, 0])
+        self.assertEqual(months["H3"].value, "=SUBTOTAL(109,H2:H2)")
         sheet = book["Faltan Emitidos"]
         self.assertEqual(sheet["A2"].value, U[1])
         self.assertEqual(sheet["G2"].value, 100.5)
