@@ -21,6 +21,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QStandardPaths, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QButtonGroup,
     QGridLayout,
@@ -34,10 +35,29 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports.metadata_excel import metadata_to_excel
+from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.widgets import Card, PageHeader, run_in_background
+
+
+def merged_name(paths: list[Path], rfc: str) -> str:
+    """Nombre del Excel unido: lado, RFC y meses que abarca, según las carpetas."""
+
+    sides = {
+        "Recibidos" if "RecibidosMetadata" in path.parts else
+        "Emitidos" if "EmitidosMetadata" in path.parts else "Varios"
+        for path in paths
+    }
+    side = sides.pop() if len(sides) == 1 else "Recibidos y emitidos"
+    months = sorted(
+        path.parent.name for path in paths
+        if len(path.parent.name) == 7 and path.parent.name[4] == "-"
+    )
+    period = ""
+    if months:
+        period = months[0] if months[0] == months[-1] else f"{months[0]} a {months[-1]}"
+    return " ".join(part for part in ("Metadata", side, rfc, period) if part) + ".xlsx"
 
 
 def reports_folder() -> Path:
@@ -228,6 +248,13 @@ class ReportsPage(QWidget):
             "Elegir archivos…",
         )
         self.metadata.period.hide()
+        self.merge = QCheckBox("Unir los archivos elegidos en un solo Excel (sin repetir folios)")
+        self.merge.setChecked(True)
+        self.merge.setToolTip(
+            "Por ejemplo, los 12 meses del año en un archivo. Se guarda en la carpeta de reportes."
+        )
+        self.metadata.options.addWidget(self.merge)
+        self.metadata.options.addStretch()
         self.metadata.run.clicked.connect(self._metadata)
         layout.addWidget(self.metadata)
         layout.addStretch()
@@ -288,6 +315,9 @@ class ReportsPage(QWidget):
         )
         if not files:
             return
+        if self.merge.isChecked() and len(files) > 1:
+            self._merge_metadata(files)
+            return
         self.metadata.working(f"Convirtiendo {len(files)} archivo(s)…")
 
         def job():
@@ -307,6 +337,26 @@ class ReportsPage(QWidget):
             self.metadata.finished(text, outputs[0] if outputs else None, error=not outputs)
 
         run_in_background(job, done, lambda message: self.metadata.finished(self._error(message), error=True))
+
+    def _merge_metadata(self, files: list[str]) -> None:
+        paths = [Path(name) for name in files]
+        output = reports_folder() / merged_name(paths, self.ctx.rfc)
+        self.metadata.working(f"Uniendo {len(paths)} archivos…")
+
+        def done(result) -> None:
+            text = f"{result.rows:,} CFDI de {result.files} archivos en un solo Excel"
+            if result.cancelled:
+                text += f" ({result.cancelled:,} cancelados)"
+            text += "."
+            if result.repeated:
+                text += f" {result.repeated:,} renglones repetidos se tomaron una sola vez."
+            self.metadata.finished(text, result.output)
+
+        run_in_background(
+            lambda: merge_metadata(paths, output),
+            done,
+            lambda message: self.metadata.finished(self._error(message), error=True),
+        )
 
     def _withholdings(self) -> None:
         start, end = self.withholdings.period.period()

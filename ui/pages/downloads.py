@@ -244,8 +244,10 @@ class DownloadsPage(QWidget):
 
         months = len(logic.split_by_month(start, end))
         text = f"Se mandarán {len(planned)} solicitud(es) al SAT"
-        if months > 1:
+        if months > 1 and self.xml.isChecked():
             text += f" (el periodo se parte en {months} meses para no topar con el límite del SAT)"
+        elif months > 1:
+            text += " (la metadata de todo el periodo va en una sola solicitud)"
         if self.filters.describe():
             text += "; " + self.filters.describe()
         text += "."

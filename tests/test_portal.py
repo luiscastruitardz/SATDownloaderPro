@@ -207,19 +207,17 @@ class DownloadPeriodTests(unittest.TestCase):
         self.assertEqual([f[9] for f in fields], ["I", "N"])
         self.assertEqual(fields[0][8], "116.00")
 
-    def test_metadata_of_several_days_goes_in_one_file_per_month(self):
+    def test_metadata_of_the_whole_period_goes_in_one_file(self):
         summary = download_period(
             FakeClient(self.rows), self.store, self.organizer, RFC,
             date(2026, 11, 29), date(2026, 12, 2), [DownloadDirection.RECEIVED],
             now=datetime(2026, 12, 16, 10, 0), metadata=True,
         )
         names = sorted(path.name for path in summary.metadata_files if path.suffix == ".txt")
-        self.assertEqual(
-            names,
-            ["portal_2026-11-29_al_2026-11-30_100000.txt", "portal_2026-12-01_al_2026-12-02_100000.txt"],
-        )
-        december = [p for p in summary.metadata_files if p.name.startswith("portal_2026-12")][0]
-        self.assertEqual(len(december.read_text(encoding="utf-8").splitlines()), 1 + 4)
+        self.assertEqual(names, ["portal_2026-11-29_al_2026-12-02_100000.txt"])
+        txt = [p for p in summary.metadata_files if p.suffix == ".txt"][0]
+        self.assertEqual(txt.parent.name, "2026-11")
+        self.assertEqual(len(txt.read_text(encoding="utf-8").splitlines()), 1 + 8)
 
     def test_complete_day_is_marked_as_covered(self):
         self.run_download(FakeClient(self.rows))
@@ -265,6 +263,17 @@ class DownloadPeriodTests(unittest.TestCase):
         )
         self.assertEqual(checks[1].run, "09:00 · Completa (bitácora)")
         self.assertEqual(checks[0].run, "No corrió")
+
+    def test_webservice_metadata_is_one_request_and_xml_is_split_by_month(self):
+        from ui import logic
+
+        args = ("CLA240930JS9", date(2026, 1, 1), date(2026, 12, 16), [DownloadDirection.RECEIVED])
+        now = datetime(2026, 12, 16, 12, 0)
+        metadata = logic.build_requests(*args, RequestType.METADATA, now=now)
+        self.assertEqual(len(metadata), 1)
+        self.assertEqual(metadata[0].start, datetime(2026, 1, 1))
+        self.assertEqual(metadata[0].end, now)
+        self.assertEqual(len(logic.build_requests(*args, RequestType.XML, now=now)), 12)
 
     def test_filter_by_type(self):
         summary = self.run_download(FakeClient(self.rows), document_type=DocumentType.NOMINA)

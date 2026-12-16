@@ -146,8 +146,8 @@ def download_period(
     names = {DownloadDirection.RECEIVED: "recibidos", DownloadDirection.ISSUED: "emitidos"}
 
     for direction in directions:
-        # Metadata: un archivo por mes del periodo, con todos sus días.
-        months: dict[str, list] = {}
+        # Metadata: un solo archivo con todos los días del periodo pedido.
+        months: dict[str, list] = {}  # un solo grupo: todo el periodo
         try:
             _direction_days(
                 client, store, organizer, rfc, direction, start, end, now, summary, names,
@@ -191,7 +191,7 @@ def _direction_days(
 
         if metadata:
             summary.cancelled += sum(1 for row in rows if row.cancelled)
-            group = months.setdefault(f"{first:%Y-%m}", [first, first, []])
+            group = months.setdefault("periodo", [first, first, []])
             group[1] = first
             group[2].extend(rows)
             if whole_day:

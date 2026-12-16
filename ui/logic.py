@@ -95,7 +95,12 @@ def build_requests(
     manager = RequestManager()
     requests = []
     for direction in directions:
-        for piece_start, piece_end in split_by_month(start, end):
+        # El SAT entrega la metadata de todo el periodo en una solicitud (hasta
+        # un millón de renglones); los XML se parten por mes (límite más bajo).
+        pieces = (
+            [(start, end)] if request_type is RequestType.METADATA else split_by_month(start, end)
+        )
+        for piece_start, piece_end in pieces:
             start_at = datetime.combine(piece_start, time(0, 0, 0))
             end_at = period_end(piece_end, now)
             if end_at <= start_at:
