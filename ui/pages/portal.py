@@ -222,7 +222,7 @@ class PortalPage(QWidget):
         row.addSpacing(30)
         self.xml = QRadioButton("XML")
         self.xml.setChecked(True)
-        self.metadata = QRadioButton("Metadata (lista, incluye cancelados)")
+        self.metadata = QRadioButton("Metadata")
         kind = QButtonGroup(self)
         kind.addButton(self.xml)
         kind.addButton(self.metadata)

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QStandardPaths, Qt
 from PySide6.QtWidgets import (
+    QFileDialog,
     QButtonGroup,
     QGridLayout,
     QHBoxLayout,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
+from reports.metadata_excel import metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.widgets import Card, PageHeader, run_in_background
@@ -216,12 +218,25 @@ class ReportsPage(QWidget):
         self.summary_box.setSpacing(14)
         self.withholdings.body.addLayout(self.summary_box)
         layout.addWidget(self.withholdings)
+
+        # Metadata a Excel
+        self.metadata = ReportCard(
+            "Metadata a Excel",
+            "Convierte archivos de metadata (.txt) ya guardados en Excel, separados por «~» "
+            "en columnas. El Excel queda junto a cada archivo, con el mismo nombre. "
+            "Las metadatas nuevas ya se convierten solas al descargarlas.",
+            "Elegir archivos…",
+        )
+        self.metadata.period.hide()
+        self.metadata.run.clicked.connect(self._metadata)
+        layout.addWidget(self.metadata)
         layout.addStretch()
 
     def refresh(self) -> None:
         enabled = bool(self.ctx.rfc)
         self.payments.run.setEnabled(enabled)
         self.withholdings.run.setEnabled(enabled)
+        self.metadata.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -262,6 +277,36 @@ class ReportsPage(QWidget):
             self.payments.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payments.finished(self._error(message), error=True))
+
+    def _metadata(self) -> None:
+        base = self.ctx.workspace.cfdi_folder
+        start = base / "RecibidosMetadata" / self.ctx.rfc
+        while not start.exists() and start != base.parent:
+            start = start.parent
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Archivos de metadata", str(start), "Metadata del SAT (*.txt)"
+        )
+        if not files:
+            return
+        self.metadata.working(f"Convirtiendo {len(files)} archivo(s)…")
+
+        def job():
+            done_files, problems = [], []
+            for name in files:
+                try:
+                    done_files.append(metadata_to_excel(name))
+                except Exception as error:  # noqa: BLE001 - se informa por archivo
+                    problems.append(f"{Path(name).name}: {error}")
+            return done_files, problems
+
+        def done(result) -> None:
+            outputs, problems = result
+            text = f"{len(outputs)} Excel generado(s) junto a sus archivos."
+            if problems:
+                text += " No se pudo con: " + "; ".join(problems[:5])
+            self.metadata.finished(text, outputs[0] if outputs else None, error=not outputs)
+
+        run_in_background(job, done, lambda message: self.metadata.finished(self._error(message), error=True))
 
     def _withholdings(self) -> None:
         start, end = self.withholdings.period.period()
