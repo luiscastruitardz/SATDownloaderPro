@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports import missing_xml, payroll_excel
+from reports import efos_69b, missing_xml, payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
@@ -257,6 +257,22 @@ class ReportsPage(QWidget):
         self.payroll.run.clicked.connect(self._payroll)
         layout.addWidget(self.payroll)
 
+        # Lista 69-B
+        self.efos = ReportCard(
+            "Lista 69-B del SAT (EFOS)",
+            "Revisa sus empresas y los proveedores de los XML recibidos del periodo contra las "
+            "listas 69-B (operaciones inexistentes) y 69-B Bis del SAT. Las listas se descargan "
+            "del SAT al generar; sin internet se usa la última copia guardada.",
+            "Descargar listas y revisar",
+        )
+        self.efos_all = QCheckBox("Todas las empresas")
+        self.efos_all.setChecked(True)
+        self.efos_all.setToolTip("Si se quita, solo revisa la empresa elegida arriba.")
+        self.efos.options.addWidget(self.efos_all)
+        self.efos.options.addStretch()
+        self.efos.run.clicked.connect(self._efos)
+        layout.addWidget(self.efos)
+
         # XML faltantes
         self.missing = ReportCard(
             "XML faltantes contra la metadata",
@@ -295,6 +311,7 @@ class ReportsPage(QWidget):
         self.metadata.run.setEnabled(enabled)
         self.payroll.run.setEnabled(enabled)
         self.missing.run.setEnabled(enabled)
+        self.efos.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -368,6 +385,48 @@ class ReportsPage(QWidget):
             self.payroll.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payroll.finished(self._error(message), error=True))
+
+    def _efos(self) -> None:
+        start, end = self.efos.period.period()
+        base = self.ctx.workspace.cfdi_folder
+        saved = self.ctx.companies()
+        companies = [
+            (item.rfc, item.name) for item in saved
+            if self.efos_all.isChecked() or item.rfc == self.ctx.rfc
+        ]
+        who = "Empresas" if len(companies) > 1 else self.ctx.rfc
+        output = reports_folder() / f"Lista 69-B {who} {_period_name(start, end)}.xlsx"
+        lists_folder = reports_folder().parent / "Listas SAT"
+        self.efos.working("Descargando las listas 69-B y 69-B Bis del SAT…")
+
+        def job():
+            lists, notes = efos_69b.load_lists(lists_folder)
+            result = efos_69b.check(base, companies, start, end, lists, notes)
+            efos_69b.write_excel(result, start, end, output)
+            return result
+
+        def done(result) -> None:
+            dates = ", ".join(f"{item.article} al {item.updated}" for item in result.lists if item.updated)
+            own = [f"{rfc}: {' / '.join(i.status for i in listed)}" for rfc, _n, listed in result.companies if listed]
+            flagged = result.flagged
+            counts = {}
+            for supplier in flagged:
+                counts[supplier.worst] = counts.get(supplier.worst, 0) + 1
+            text = (
+                f"Listas {dates}. {len(result.suppliers):,} proveedores revisados "
+                f"({result.xml_count:,} XML recibidos). "
+            )
+            text += ("Empresas en lista: " + "; ".join(own) + ". ") if own else "Sus empresas no están en las listas. "
+            if flagged:
+                text += "Proveedores en lista: " + ", ".join(f"{n} {s.lower()}" for s, n in counts.items()) + "."
+            else:
+                text += "Ningún proveedor está en las listas."
+            if result.notes:
+                text += " " + " ".join(result.notes)
+            serious = own or any(s.worst in ("Definitivo", "Presunto") for s in flagged)
+            self.efos.finished(text, output, error=bool(serious))
+
+        run_in_background(job, done, lambda message: self.efos.finished(self._error(message), error=True))
 
     def _missing(self) -> None:
         start, end = self.missing.period.period()
