@@ -283,12 +283,12 @@ class DiotPage(QWidget):
         self.no = QPushButton("No entra")
         self.yes.clicked.connect(lambda: self._decide(True))
         self.no.clicked.connect(lambda: self._decide(False))
+        tools.addWidget(self.yes)  # sobre la columna ¿Entra?
+        tools.addWidget(self.no)
         tools.addWidget(self.filter)
         tools.addWidget(self.method)
         tools.addWidget(self.select_all)
         tools.addWidget(self.note, 1)
-        tools.addWidget(self.yes)
-        tools.addWidget(self.no)
         card.body.addLayout(tools)
 
         self.table = _table(COLUMNS, (CATEGORY, SUPPLIER, REASON, NOTE))
