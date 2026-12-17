@@ -58,6 +58,20 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(store.list()[0].name, "CIGSA LAGUNA")
 
 
+class CanWriteTests(unittest.TestCase):
+    def test_can_write(self):
+        from unittest import mock
+
+        from sat import xml_organizer
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "Recibidos" / "AAA010101AAA"
+            self.assertTrue(xml_organizer.can_write(folder))
+            self.assertEqual(list(folder.iterdir()), [])  # no deja el archivo de prueba
+            with mock.patch.object(xml_organizer.tempfile, "mkstemp", side_effect=PermissionError(5, "Acceso denegado")):
+                self.assertFalse(xml_organizer.can_write(folder))
+
+
 class SectionsTests(unittest.TestCase):
     def test_restricted_menu(self):
         from PySide6.QtWidgets import QApplication

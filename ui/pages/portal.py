@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from models.enums import DownloadDirection
 from sat.portal_client import PortalClient
 from sat.portal_download import PortalSummary, download_period
-from sat.xml_organizer import XmlOrganizer
+from sat.xml_organizer import DIRECTION_FOLDER, XmlOrganizer, can_write
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.filters import FilterRow
@@ -507,6 +507,21 @@ class PortalPage(QWidget):
         workspace = self.ctx.workspace
         client = self.client
         progress = self._progress
+        if not metadata:
+            blocked = [
+                workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc
+                for direction in directions
+                if not can_write(workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc)
+            ]
+            if blocked:
+                folder = str(blocked[0]).rstrip("\\")
+                message = (
+                    f"Esta computadora no tiene permiso para guardar en {folder}. "
+                    "Pida al administrador permiso de escritura en esa carpeta; no se descargó nada."
+                )
+                self._log(message)
+                self.window.toast.show_message(message, "error")
+                return
         self._stop = False
         self._set_busy(True)
 
