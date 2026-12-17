@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports import efos_69b, missing_xml, payroll_excel
+from reports import diot, efos_69b, missing_xml, payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
@@ -257,6 +257,34 @@ class ReportsPage(QWidget):
         self.payroll.run.clicked.connect(self._payroll)
         layout.addWidget(self.payroll)
 
+        # DIOT
+        self.diot = ReportCard(
+            "DIOT (operaciones con proveedores)",
+            "Un renglón por proveedor con los 54 campos de la carga batch del SAT, más el archivo "
+            "de texto (.txt) de cada mes listo para subir. Entran los actos pagados: facturas PUE, "
+            "facturas PPD por su complemento de pago y notas de crédito como devoluciones. "
+            "Opcional: su control de pagos (Excel de Bancos) o su cédula de impuestos, para "
+            "tomar de ahí qué facturas se pagaron en el mes.",
+            "Generar DIOT",
+        )
+        self.diot_file = QLabel("")
+        self.diot_file.setObjectName("muted")
+        self.diot_file.setWordWrap(True)
+        self.diot_pick = QPushButton("Control de pagos…")
+        self.diot_pick.setToolTip(
+            "Excel con una hoja que tenga las columnas UUID, Fecha Pago y Fecha CP "
+            "(por ejemplo «CFDI Microsip» del Excel de Bancos), o la cédula de impuestos "
+            "con hojas «MM Recibidas»."
+        )
+        self.diot_clear = QPushButton("Quitar")
+        self.diot_pick.clicked.connect(self._diot_pick)
+        self.diot_clear.clicked.connect(lambda: self._diot_set_file(""))
+        self.diot.options.addWidget(self.diot_pick)
+        self.diot.options.addWidget(self.diot_clear)
+        self.diot.options.addWidget(self.diot_file, 1)
+        self.diot.run.clicked.connect(self._diot)
+        layout.addWidget(self.diot)
+
         # Lista 69-B
         self.efos = ReportCard(
             "Lista 69-B del SAT (EFOS)",
@@ -312,6 +340,9 @@ class ReportsPage(QWidget):
         self.payroll.run.setEnabled(enabled)
         self.missing.run.setEnabled(enabled)
         self.efos.run.setEnabled(enabled)
+        self.diot.run.setEnabled(enabled)
+        self.diot_pick.setEnabled(enabled)
+        self._diot_show()
 
     # ------------------------------------------------------------------
 
@@ -385,6 +416,79 @@ class ReportsPage(QWidget):
             self.payroll.finished(text, output)
 
         run_in_background(job, done, lambda message: self.payroll.finished(self._error(message), error=True))
+
+    # -- DIOT ----------------------------------------------------------
+
+    def _diot_key(self) -> str:
+        return f"diot_control_pagos_{self.ctx.rfc}"
+
+    def _diot_path(self) -> str:
+        if not self.ctx.rfc:
+            return ""
+        return str(self.ctx.workspace.read_config().get(self._diot_key(), "") or "")
+
+    def _diot_set_file(self, path: str) -> None:
+        config = self.ctx.workspace.read_config()
+        if path:
+            config[self._diot_key()] = path
+        else:
+            config.pop(self._diot_key(), None)
+        self.ctx.workspace.write_config(config)
+        self._diot_show()
+
+    def _diot_show(self) -> None:
+        path = self._diot_path()
+        self.diot_clear.setVisible(bool(path))
+        self.diot_file.setText(
+            f"Pagos de: {Path(path).name}" if path else "Sin control de pagos: se usan solo los XML."
+        )
+        self.diot_file.setToolTip(path)
+
+    def _diot_pick(self) -> None:
+        current = self._diot_path()
+        start = str(Path(current).parent) if current else str(Path.home() / "Documents")
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Control de pagos o cédula de impuestos", start, "Excel (*.xlsx *.xlsm)"
+        )
+        if name:
+            self._diot_set_file(name)
+
+    def _diot(self) -> None:
+        start, end = self.diot.period.period()
+        rfc = self.ctx.rfc
+        base = self.ctx.workspace.cfdi_folder
+        folder = base / "Recibidos" / rfc
+        payments_file = self._diot_path()
+        output = reports_folder() / f"DIOT {rfc} {_period_name(start, end)}.xlsx"
+        if not folder.exists():
+            self.diot.finished(f"No hay XML recibidos en {folder}.", error=True)
+            return
+        if payments_file and not Path(payments_file).exists():
+            self.diot.finished(f"No se encontró el control de pagos {payments_file}.", error=True)
+            return
+        self.diot.working("Leyendo XML recibidos" + (" y el control de pagos…" if payments_file else "…"))
+
+        def job():
+            result = diot.make_diot(base, rfc, start, end, payments_file or None)
+            texts = diot.write_excel(result, output)
+            return result, texts
+
+        def done(value) -> None:
+            result, texts = value
+            rows = sum(len(month.rows) for month in result.months)
+            sources = sorted({month.source for month in result.months})
+            text = (
+                f"{rows:,} renglones de DIOT en {len(result.months)} mes(es) "
+                f"({', '.join(sources).lower()}). Archivo(s) de texto junto al Excel: "
+                + ", ".join(path.name for path in texts) + "."
+            )
+            if result.review:
+                text += f" {len(result.review):,} aviso(s) en la hoja «Revisar»."
+            if not result.metadata_rows:
+                text += " Sin metadata guardada: no se pudieron quitar los cancelados."
+            self.diot.finished(text, output, error=rows == 0)
+
+        run_in_background(job, done, lambda message: self.diot.finished(self._error(message), error=True))
 
     def _efos(self) -> None:
         start, end = self.efos.period.period()
