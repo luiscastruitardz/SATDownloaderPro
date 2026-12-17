@@ -90,54 +90,104 @@ class DiotTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def build(self, **options):
+    def build(self, month="2026-11", **options):
         cfdis, _ = diot.collect(self.folder, RFC, workers=2)
-        return diot.build(cfdis, RFC, date(2026, 11, 1), date(2026, 11, 30), **options)
+        return diot.build(cfdis, RFC, month, **options)
 
-    def row(self, month, rfc, operation="85"):
-        for fields in month.rows:
-            if fields[2] == rfc and fields[1] == operation:
-                return fields
-        self.fail(f"no hay renglón de {rfc} {operation}")
+    def rows(self, sheet):
+        rows, _ = diot.diot_rows(sheet.included)
+        return {(row.rfc, row.fields[1]): row.fields for row in rows}
+
+    def entry(self, sheet, uuid):
+        return next(entry for entry in sheet.entries if entry.invoice == uuid)
 
     def test_from_xml(self):
-        result = self.build(statuses={U[10]: "0"})
-        month = result.months[0]
-        self.assertEqual(month.source, "XML")
-        bbb = self.row(month, "BBB010101BBB")
+        sheet = self.build(statuses={U[10]: "0"})
+        self.assertEqual((sheet.source, sheet.pending), ("XML", []))
+        rows = self.rows(sheet)
+        bbb = rows["BBB010101BBB", "85"]
         self.assertEqual(len(bbb), 54)
         self.assertEqual((bbb[0], bbb[11], bbb[12], bbb[21], bbb[50], bbb[53]), ("04", "1500", "100", "224", "300", "01"))
-        honorarios = self.row(month, "CAHC721020H90", "03")
+        honorarios = rows["CAHC721020H90", "03"]
         self.assertEqual((honorarios[11], honorarios[21], honorarios[47]), ("1000", "160", "107"))
-        self.row(month, "DDD010101DDD", "06")
-        ppd = self.row(month, "EEE010101EEE")
+        self.assertIn(("DDD010101DDD", "06"), rows)
+        ppd = rows["EEE010101EEE", "85"]
         self.assertEqual((ppd[11], ppd[21]), ("1000", "160"))
-        self.assertFalse(any(fields[2] == "FFF010101FFF" for fields in month.rows))  # cancelada
+        self.assertNotIn(("FFF010101FFF", "85"), rows)  # cancelada
         self.assertEqual(diot.batch_line(bbb).count("|"), 53)
 
-    def control_book(self):
+    def control_book(self, cp=True):
         path = self.base / "bancos.xlsx"
         book = Workbook()
         sheet = book.active
         sheet.title = "CFDI Microsip"
         sheet.append(["Reporte"])
-        sheet.append(["Fecha", "UUID", "Metodo de Pago", "Total MXN", "Estatus SAT", "Fecha Pago", "Fecha CP", "Importe CP"])
-        sheet.append([datetime(2026, 11, 5), U[1], "PUE", 1160, "VIGENTE", datetime(2026, 11, 10), None, 0])
-        sheet.append([datetime(2026, 11, 6), U[2], "PUE", 580, "VIGENTE", None, None, 0])  # sin pagar
-        sheet.append([datetime(2026, 12, 1), U[9], "PUE", 1160, "VIGENTE", datetime(2026, 11, 28), None, 0])  # anticipo
-        sheet.append([datetime(2026, 10, 20), U[5], "PPD", 2320, "VIGENTE", datetime(2026, 11, 15), datetime(2026, 11, 15), 1160])
+        sheet.append(["Fecha", "UUID", "Metodo de Pago", "Total MXN", "Estatus SAT", "Fecha Pago", "Pagado", "Fecha CP", "Importe CP"])
+        paid = datetime(2026, 11, 15)
+        sheet.append([datetime(2026, 11, 5), U[1], "PUE", 1160, "VIGENTE", datetime(2026, 11, 10), 1160, None, 0])
+        sheet.append([datetime(2026, 11, 6), U[2], "PUE", 580, "VIGENTE", None, 0, None, 0])  # sin pago
+        sheet.append([datetime(2026, 12, 1), U[9], "PUE", 1160, "VIGENTE", datetime(2026, 11, 28), 1160, None, 0])  # anticipo
+        sheet.append([datetime(2026, 10, 20), U[5], "PPD", 2320, "VIGENTE", paid, 1160, paid if cp else None, 1160 if cp else 0])
         book.save(path)
-        return path
+        return diot.read_payment_control(path)
 
     def test_payment_control(self):
-        control = diot.read_payment_control(self.control_book())
-        month = self.build(control=control).months[0]
-        self.assertEqual(month.source, "Control de pagos")
-        bbb = self.row(month, "BBB010101BBB")
-        self.assertEqual((bbb[11], bbb[21]), ("1000", "144"))  # 1000 - nota de 16; el anticipo de dic no entra
-        ppd = self.row(month, "EEE010101EEE")
-        self.assertEqual((ppd[11], ppd[21]), ("1000", "160"))
-        self.assertEqual(len(month.entries), 3)
+        sheet = self.build(control=self.control_book())
+        self.assertEqual(sheet.source, "Control de pagos")
+        self.assertIs(self.entry(sheet, U[1]).enters, True)
+        unpaid = self.entry(sheet, U[2])
+        self.assertIsNone(unpaid.enters)
+        self.assertEqual(unpaid.category, "PUE sin pago registrado")
+        self.assertIn(U[3], [entry.invoice for entry in sheet.pending])  # ni siquiera está en el control
+        self.assertFalse(any(entry.invoice == U[9] for entry in sheet.entries))  # anticipo: entra en diciembre
+        rows = self.rows(sheet)
+        self.assertEqual((rows["BBB010101BBB", "85"][11], rows["BBB010101BBB", "85"][21]), ("1000", "144"))
+        self.assertEqual((rows["EEE010101EEE", "85"][11], rows["EEE010101EEE", "85"][21]), ("1000", "160"))
+        december = self.build(month="2026-12", control=self.control_book())
+        self.assertIs(self.entry(december, U[9]).enters, True)
+
+    def test_paid_without_complement(self):
+        control = self.control_book(cp=False)
+        # Con el complemento ya descargado no hace falta validar.
+        self.assertEqual(self.entry(self.build(control=control), U[5]).kind, diot.PPD)
+        (self.folder / "2026-11" / f"{U[6]}.xml").unlink()
+        sheet = self.build(control=control)
+        entry = self.entry(sheet, U[5])
+        self.assertEqual((entry.kind, entry.enters, entry.share), (diot.NO_COMPLEMENT, None, Decimal("0.5")))
+
+        store = self.base / "DIOT"
+        for item in sheet.pending:
+            item.enters = item is entry
+        entry.note = "Solicitado el 17/12"
+        diot.save_decisions(sheet, store)
+        diot.save_declared(sheet, store)
+
+        again = self.build(control=control)
+        diot.apply_decisions(again, diot.load_decisions(store, "2026-11"))
+        self.assertEqual(again.pending, [])
+        self.assertEqual(self.entry(again, U[5]).note, "Solicitado el 17/12")
+
+        # Luego llega el complemento por el mismo pago, pero con fecha en diciembre.
+        declared = diot.load_declared(store)
+        self.assertIn("Pendiente", self.build(control=control, declared=declared).follow_up[0]["estado"])
+        self.write("2026-12", U[6], complement(U[6], "EEE010101EEE", "2026-12-02", U[5], "2320.00", "2000.00", "320.00"))
+        december = self.build(month="2026-12", declared=declared)
+        late = self.entry(december, U[5])
+        self.assertIsNone(late.enters)  # 50% ya declarado + 100%: lo decide el usuario
+        self.assertIn("noviembre 2026", late.reason)
+        self.assertTrue(december.follow_up[0]["recibido"])
+
+    def test_not_declared_twice(self):
+        store = self.base / "DIOT"
+        diot.save_declared(self.build(), store)
+        declared = diot.load_declared(store)
+        self.assertEqual(self.build(declared=declared).pending, [])  # el mismo mes se puede regenerar
+        for items in declared.values():
+            for item in items:
+                item["mes"] = "2026-10"
+        again = self.build(declared=declared)
+        self.assertIs(self.entry(again, U[1]).enters, False)
+        self.assertIn("Ya se declaró", self.entry(again, U[1]).reason)
 
     def test_cedula(self):
         path = self.base / "cedula.xlsx"
@@ -149,22 +199,30 @@ class DiotTests(unittest.TestCase):
         sheet.append(["PUE del mes no pagada en el mes", "No", U[2], "PUE", 580, 80, 0, 0, 80])
         sheet.append(["PPD con complemento de pago", "Sí", U[5], "PPD", 2320, 320, 0, 1160, 160])
         book.save(path)
-        month = self.build(cedula=path).months[0]
-        self.assertEqual(month.source, "Cédula de impuestos")
-        self.assertEqual(month.cedula_vat, Decimal("320"))
-        self.assertEqual(self.row(month, "EEE010101EEE")[21], "160")
-        self.assertEqual(self.row(month, "BBB010101BBB")[21], "144")
+        result = self.build(cedula=path)
+        self.assertEqual((result.source, result.cedula_vat), ("Cédula de impuestos", Decimal("320")))
+        self.assertIs(self.entry(result, U[2]).enters, False)
+        rows = self.rows(result)
+        self.assertEqual((rows["EEE010101EEE", "85"][21], rows["BBB010101BBB", "85"][21]), ("160", "144"))
 
     def test_excel_and_text(self):
-        result = self.build()
-        output = self.base / "out" / "DIOT.xlsx"
-        texts = diot.write_excel(result, output)
-        self.assertEqual([path.name for path in texts], [f"DIOT {RFC} 2026-11.txt"])
-        lines = texts[0].read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), len(result.months[0].rows))
+        sheet = self.build()
+        rows, _ = diot.diot_rows(sheet.included)
+        text = diot.write_text(rows, self.base / "out" / "DIOT.txt")
+        lines = text.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), len(rows))
         self.assertTrue(all(line.count("|") == 53 for line in lines))
-        book = load_workbook(output)
-        self.assertEqual(book.sheetnames, ["Resumen", "DIOT 2026-11", "Detalle", "Revisar"])
+        book = load_workbook(diot.write_excel(sheet, self.base / "out" / "DIOT.xlsx", rows))
+        self.assertEqual(book.sheetnames[:3], ["DIOT 2026-11", "Papel de trabajo", "Resumen"])
+        for page in book.worksheets:
+            self.assertTrue(any(cell.value for cell in page[2]), page.title)  # sin fila vacía tras los títulos
+
+
+class PageTests(unittest.TestCase):
+    def test_months(self):
+        from ui.pages.diot import month_options
+
+        self.assertEqual(month_options(date(2027, 1, 5), 3), ["2027-01", "2026-12", "2026-11"])
 
 
 if __name__ == "__main__":

@@ -83,6 +83,7 @@ ICONS = {
     "home": "",
     "download": "",
     "report": "",
+    "diot": "\ue9d5",
     "company": "",
     "clock": "",
     "settings": "",

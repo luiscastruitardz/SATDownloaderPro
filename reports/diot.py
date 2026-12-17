@@ -7,29 +7,31 @@ Autor      : Luis Castruita
 
 Descripción:
     DIOT (Declaración Informativa de Operaciones con Terceros) a partir de
-    los XML recibidos. Un renglón por proveedor y tipo de operación con los
-    54 campos de la carga batch del SAT, más el archivo de texto listo
-    para subir (campos separados por «|»).
+    los XML recibidos.
 
-    Qué entra en cada mes (actos pagados):
-    - Facturas de ingreso PUE, por su fecha.
-    - Facturas PPD, por los complementos de pago recibidos con fecha de
-      pago en el mes (lo pagado de cada factura).
-    - Notas de crédito (egreso), por su fecha, como devoluciones.
-    - Si se indica una cédula de impuestos con la hoja «MM Recibidas»
-      (columnas UUID, ¿Entra? e «IVA del mes»), en ese mes mandan las
-      facturas marcadas «Sí» y su proporción pagada; los XML dan el
-      desglose. Así el IVA de la DIOT cuadra con el de la cédula.
+    1. Papel de trabajo del mes: una línea por factura, pago o nota de
+       crédito con su propuesta (entra, no entra o por validar):
+       - PUE: por la fecha de pago del control de pagos; sin control, por
+         su fecha. Si no tiene pago registrado, queda por validar.
+       - PPD: por el complemento de pago, en proporción a lo pagado. Si se
+         pagó sin complemento, queda por validar y con seguimiento.
+       - Notas de crédito: devoluciones, por su fecha.
+       - Lo que ya se declaró en otro mes no se vuelve a proponer.
+       Los pagos salen de un Excel con UUID, Fecha Pago y Fecha CP (hoja
+       «CFDI Microsip» del Excel de Bancos) o de la cédula de impuestos
+       (hojas «MM Recibidas»).
+    2. El usuario valida y aplica; las decisiones quedan guardadas.
+    3. DIOT: un renglón por proveedor y tipo de operación con los 54
+       campos de la carga batch y su archivo de texto.
 
-    Tipo de operación: «Servicios profesionales» (03) si la factura retiene
-    ISR, «Uso o goce temporal de bienes» (06) si además es arrendamiento
-    (régimen 606 o clave 8013xxxx), «Otros» (85) en lo demás.
-    Los canceles salen de la metadata guardada (Estatus 0).
+    Tipo de operación: 03 si la factura retiene ISR, 06 si además es
+    arrendamiento (régimen 606 o clave 8013xxxx), 85 en lo demás.
 ===============================================================================
 """
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -415,6 +417,7 @@ class PaidRow:
     complement_date: date | None
     complement: Decimal
     status: str
+    paid_amount: Decimal = ZERO
 
 
 PAYMENT_COLUMNS = ("UUID", "Fecha Pago", "Fecha CP")
@@ -472,6 +475,7 @@ def read_payment_control(path: Path) -> dict[str, PaidRow] | None:
                     complement_date=_cell_date(get(row, "Fecha CP")),
                     complement=_dec(get(row, "Importe CP")),
                     status=str(get(row, "Estatus SAT") or "").strip().upper(),
+                    paid_amount=_dec(get(row, "Pagado")),
                 )
             if found and not any(row.paid or row.complement_date for row in found.values()):
                 raise ValueError(
@@ -485,61 +489,80 @@ def read_payment_control(path: Path) -> dict[str, PaidRow] | None:
 
 
 # ----------------------------------------------------------------------
-# Cálculo
+# Papel de trabajo del mes
 # ----------------------------------------------------------------------
+
+PUE, PPD, NO_COMPLEMENT, CREDIT = "PUE", "PPD", "SINCP", "NC"
+LABELS = {
+    PUE: "Factura PUE", PPD: "PPD con complemento de pago",
+    NO_COMPLEMENT: "PPD pagada sin complemento", CREDIT: "Nota de crédito",
+}
 
 
 @dataclass(slots=True)
 class Entry:
-    """Lo que un CFDI aporta a la DIOT de un mes."""
+    """Una línea del papel de trabajo: lo que un CFDI aporta a la DIOT del mes."""
 
-    month: str
-    source: str
+    key: str
+    """Clave estable para guardar la decisión: tipo, folio y, si aplica, fecha del pago."""
+    kind: str
+    category: str
+    invoice: str
+    """Folio de la factura (en un complemento, la factura pagada)."""
     cfdi: Cfdi
     paid: date | None
     share: Decimal
     operation: str
     amounts: dict[str, Decimal]
+    default: bool | None = True
+    """Decisión inicial: True entra, False no entra, None por validar."""
+    reason: str = ""
+    """Por qué se propone así (antecedente automático)."""
+    enters: bool | None = None
+    """Decisión final, ya con lo que validó el usuario."""
+    note: str = ""
+    """Antecedente que escribió el usuario."""
+
+    @property
+    def vat(self) -> Decimal:
+        return self.amounts["i16"] + self.amounts["i8"]
+
+    @property
+    def value(self) -> Decimal:
+        amounts = self.amounts
+        return amounts["b16"] + amounts["b8"] + amounts["b0"] + amounts["exe"] + amounts["noobj"] - amounts["dev16"] - amounts["dev8"]
 
 
 @dataclass(slots=True)
-class MonthResult:
+class Worksheet:
+    rfc: str
     month: str
     source: str
     entries: list[Entry] = field(default_factory=list)
-    rows: list[list[str]] = field(default_factory=list)
-    """Renglones de la DIOT: 54 campos ya en texto."""
-    names: list[str] = field(default_factory=list)
-    """Nombre del proveedor de cada renglón."""
+    review: list[tuple[str, str, str]] = field(default_factory=list)
+    """(folio, proveedor, qué revisar)."""
     cedula_vat: Decimal | None = None
-
-
-@dataclass(slots=True)
-class DiotResult:
-    rfc: str
-    months: list[MonthResult] = field(default_factory=list)
-    review: list[tuple[str, str, str, str]] = field(default_factory=list)
-    """(mes, folio, proveedor, qué revisar)."""
     xml_count: int = 0
-    cancelled: int = 0
     metadata_rows: int = 0
+    follow_up: list[dict] = field(default_factory=list)
+    """PPD declaradas sin complemento: proveedor, folio, mes y estado."""
 
+    @property
+    def pending(self) -> list[Entry]:
+        return [entry for entry in self.entries if entry.enters is None]
 
-def _month_key(value: date | None) -> str:
-    return f"{value.year:04d}-{value.month:02d}" if value else ""
-
-
-def _months(start: date, end: date) -> list[str]:
-    keys, year, month = [], start.year, start.month
-    while (year, month) <= (end.year, end.month):
-        keys.append(f"{year:04d}-{month:02d}")
-        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-    return keys
+    @property
+    def included(self) -> list[Entry]:
+        return [entry for entry in self.entries if entry.enters]
 
 
 def month_label(key: str) -> str:
     year, month = key.split("-")
     return f"{MONTHS[int(month) - 1]} {year}"
+
+
+def _month_key(value: date | None) -> str:
+    return f"{value.year:04d}-{value.month:02d}" if value else ""
 
 
 def _scaled(amounts: dict[str, Decimal], share: Decimal) -> dict[str, Decimal]:
@@ -555,176 +578,190 @@ def _credit_note(amounts: dict[str, Decimal]) -> dict[str, Decimal]:
     return result
 
 
-def _third_party(rfc: str) -> str:
-    if rfc == FOREIGN_RFC:
-        return "05"
-    if rfc == GLOBAL_RFC:
-        return "15"
-    return "04"
+def _complements(cfdis: dict[str, Cfdi], cancelled) -> dict[str, list[tuple[Cfdi, Payment]]]:
+    """Complementos vigentes por factura pagada."""
 
-
-def _pesos(value: Decimal) -> int:
-    return int(value.quantize(ONE, rounding=ROUND_HALF_UP))
-
-
-def _rows(result: DiotResult, month: MonthResult) -> None:
-    groups: dict[tuple[str, str, str], dict[str, Decimal]] = defaultdict(_empty)
-    names: dict[tuple[str, str, str], str] = {}
-    for entry in month.entries:
-        third = _third_party(entry.cfdi.issuer)
-        operation = "87" if third == "15" else entry.operation
-        key = (third, operation, entry.cfdi.issuer)
-        names.setdefault(key, entry.cfdi.issuer_name)
-        for name, value in entry.amounts.items():
-            groups[key][name] += value
-    label = month_label(month.month)
-    for key in sorted(groups, key=lambda item: (names[item], item)):
-        third, operation, rfc = key
-        totals = groups[key]
-        fields = [""] * len(FIELDS)
-        fields[0], fields[1] = third, operation
-        fields[2] = rfc if third == "04" else ""
-        for name, number in AMOUNT_FIELD.items():
-            value = _pesos(totals[name])
-            if value < 0:
-                result.review.append((label, "", names[key], f"{AMOUNT_NAMES[name]} quedó negativo ({value:,}) por notas de crédito; se dejó en blanco."))
-                value = 0
-            fields[number - 1] = str(value) if value else ""
-        fields[53] = "01"
-        if third == "05":
-            result.review.append((label, "", names[key], "Proveedor extranjero: capture número de identificación fiscal, nombre y país."))
-        elif third == "15":
-            result.review.append((label, "", names[key], "Comprobante a público en general: se reportó como proveedor global."))
-        month.rows.append(fields)
-        month.names.append(names[key])
+    found: dict[str, list[tuple[Cfdi, Payment]]] = defaultdict(list)
+    for cfdi in cfdis.values():
+        if cfdi.kind == "P" and not cancelled(cfdi.uuid):
+            for payment in cfdi.payments:
+                found[payment.document].append((cfdi, payment))
+    return found
 
 
 def build(
     cfdis: dict[str, Cfdi],
     rfc: str,
-    start: date,
-    end: date,
+    month: str,
     statuses: dict[str, str] | None = None,
     cedula: Path | None = None,
     control: dict[str, PaidRow] | None = None,
-) -> DiotResult:
+    declared: dict[str, list[dict]] | None = None,
+) -> Worksheet:
+    """
+    Papel de trabajo del mes («AAAA-MM»). Lo que la app no puede decidir
+    (PPD pagada sin complemento, PUE sin pago registrado) queda por validar.
+    """
+
     statuses = statuses or {}
-    result = DiotResult(rfc=rfc.upper(), metadata_rows=len(statuses))
+    declared = declared or {}
+    year, number = (int(part) for part in month.split("-"))
 
     def cancelled(uuid: str) -> bool:
         return str(statuses.get(uuid, "1")).strip() == "0"
 
-    for key in _months(start, end):
-        year, number = (int(part) for part in key.split("-"))
-        label = month_label(key)
-        rows = read_cedula(cedula, year, number) if cedula else None
-        source = "Cédula de impuestos" if rows is not None else "Control de pagos" if control is not None else "XML"
-        month = MonthResult(month=key, source=source)
+    rows = read_cedula(cedula, year, number) if cedula else None
+    sheet = Worksheet(
+        rfc=rfc.upper(), month=month, metadata_rows=len(statuses),
+        source="Cédula de impuestos" if rows is not None else "Control de pagos" if control is not None else "XML",
+    )
+    complements = _complements(cfdis, cancelled)
 
-        if rows is not None:
-            month.cedula_vat = sum((row.month_vat for row in rows if row.enters), ZERO)
-            for row in rows:
-                if not row.enters:
-                    continue
-                cfdi = cfdis.get(row.uuid)
-                if cfdi is None:
-                    result.review.append((label, row.uuid, "", f"Está en la cédula pero no hay XML; IVA del mes {row.month_vat:,.2f} no entró."))
-                    continue
-                if cfdi.kind == "E":
-                    continue  # las notas de crédito van abajo, por su fecha
-                if row.invoice_vat > ZERO:
-                    share = row.month_vat / row.invoice_vat
-                elif row.method == "PPD" and row.total > ZERO and row.complement > ZERO:
-                    share = row.complement / row.total
-                else:
-                    share = ONE
-                month.entries.append(Entry(key, row.category or "Cédula", cfdi, None, share, cfdi.operation, _scaled(cfdi.amounts, share)))
-        elif control is not None:
-            for row in control.values():
-                cfdi = cfdis.get(row.uuid)
-                if cfdi is None or cfdi.kind != "I" or cancelled(row.uuid) or row.status.startswith("CANCEL"):
-                    continue
-                if cfdi.method == "PUE":
-                    issued = cfdi.issued or row.issued
-                    # Un pago anterior a la factura es anticipo: entra en el mes de la factura.
-                    effective = max(row.paid, issued) if row.paid and issued else None
-                    if _month_key(effective) != key:
-                        if _month_key(issued) == key and row.paid is None:
-                            result.review.append((label, cfdi.uuid, cfdi.issuer_name, "Factura PUE del mes sin pago en el control de pagos; no entró."))
-                        continue
-                    month.entries.append(Entry(key, "Factura PUE pagada", cfdi, row.paid, ONE, cfdi.operation, dict(cfdi.amounts)))
-                elif cfdi.method == "PPD":
-                    if _month_key(row.complement_date) == key:
-                        total = cfdi.total or row.total
-                        share = row.complement / total if total and ZERO < row.complement < total - Decimal("0.01") else ONE
-                        month.entries.append(Entry(key, "Factura PPD con complemento", cfdi, row.complement_date, share, cfdi.operation, _scaled(cfdi.amounts, share)))
-                    elif _month_key(row.paid) == key and row.complement_date is None:
-                        result.review.append((label, cfdi.uuid, cfdi.issuer_name, "Factura PPD pagada en el mes sin complemento de pago; no entró."))
-            missing = [row for row in control.values() if row.uuid not in cfdis and (
-                _month_key(row.paid) == key or _month_key(row.complement_date) == key) and not row.status.startswith("CANCEL")]
-            for row in missing:
-                result.review.append((label, row.uuid, "", "Está pagada en el control de pagos pero no hay XML descargado."))
-            for cfdi in cfdis.values():
-                if (cfdi.kind == "I" and cfdi.uuid not in control and _month_key(cfdi.issued) == key
-                        and not cancelled(cfdi.uuid)):
-                    result.review.append((label, cfdi.uuid, cfdi.issuer_name, f"Factura {cfdi.method} del mes que no está en el control de pagos; no entró."))
+    def add(kind, cfdi, share=ONE, paid=None, default=True, reason="", category="", extra="", invoice=None, amounts=None):
+        invoice = invoice or cfdi
+        sheet.entries.append(Entry(
+            key=":".join(part for part in (kind, cfdi.uuid, extra) if part),
+            kind=kind, category=category or LABELS[kind], invoice=invoice.uuid, cfdi=cfdi,
+            paid=paid, share=share, operation=invoice.operation,
+            amounts=amounts if amounts is not None else _scaled(cfdi.amounts, share),
+            default=default, reason=reason,
+        ))
+
+    def no_complement(cfdi, share, paid):
+        found = complements.get(cfdi.uuid)
+        if found:
+            complement, payment = max(found, key=lambda item: item[1].paid)
+            add(PPD, cfdi, share, paid, reason=f"Complemento {complement.uuid} con fecha de pago {payment.paid:%d/%m/%Y}; no está en el control de pagos.", extra=paid.isoformat())
         else:
-            for cfdi in cfdis.values():
-                if cancelled(cfdi.uuid):
-                    continue
-                if cfdi.kind == "I" and cfdi.method == "PUE" and _month_key(cfdi.issued) == key:
-                    month.entries.append(Entry(key, "Factura PUE", cfdi, cfdi.issued, ONE, cfdi.operation, dict(cfdi.amounts)))
-                elif cfdi.kind == "P":
-                    for payment in cfdi.payments:
-                        if _month_key(payment.paid) != key:
-                            continue
-                        invoice = cfdis.get(payment.document)
-                        if payment.amounts is not None:
-                            amounts = payment.amounts
-                            share = (payment.paid_amount / invoice.total) if invoice and invoice.total else ONE
-                        elif invoice is not None and invoice.total > ZERO:
-                            share = payment.paid_amount / invoice.total
-                            amounts = _scaled(invoice.amounts, share)
-                        else:
-                            result.review.append((label, cfdi.uuid, cfdi.issuer_name, f"Complemento sin desglose de impuestos y sin el XML de la factura {payment.document}; no entró ({payment.paid_amount:,.2f})."))
-                            continue
-                        operation = invoice.operation if invoice else ("03" if payment.isr_withheld else "85")
-                        source = Entry(key, "Complemento de pago", invoice or cfdi, payment.paid, share, operation, amounts)
-                        source.cfdi = Cfdi(
-                            path=cfdi.path, uuid=cfdi.uuid, kind="P", method="", issued=cfdi.issued,
-                            issuer=cfdi.issuer, issuer_name=cfdi.issuer_name, regime=cfdi.regime,
-                            total=ZERO, amounts=amounts, operation=operation,
-                        )
-                        month.entries.append(source)
+            add(NO_COMPLEMENT, cfdi, share, paid, default=None, reason="Pagada sin complemento de pago: solicitarlo al proveedor.")
 
+    if rows is not None:
+        sheet.cedula_vat = sum((row.month_vat for row in rows if row.enters), ZERO)
+        for row in rows:
+            cfdi = cfdis.get(row.uuid)
+            if cfdi is None or cfdi.kind != "I" or cancelled(row.uuid):
+                if cfdi is None and row.enters:
+                    sheet.review.append((row.uuid, "", f"Está en la cédula pero no hay XML; IVA del mes {row.month_vat:,.2f} no entró."))
+                continue
+            if row.invoice_vat > ZERO:
+                share = row.month_vat / row.invoice_vat
+            elif cfdi.method == "PPD" and row.total > ZERO and row.complement > ZERO:
+                share = row.complement / row.total
+            else:
+                share = ONE
+            kind = PPD if cfdi.method == "PPD" else PUE
+            add(kind, cfdi, share, default=row.enters, reason=f"Cédula: {row.category}", extra=month if kind == PPD else "")
+    elif control is not None:
+        for row in control.values():
+            cfdi = cfdis.get(row.uuid)
+            if cfdi is None:
+                if month in (_month_key(row.paid), _month_key(row.complement_date)) and not row.status.startswith("CANCEL"):
+                    sheet.review.append((row.uuid, "", "Está pagada en el control de pagos pero no hay XML descargado."))
+                continue
+            if cfdi.kind != "I" or cancelled(row.uuid) or row.status.startswith("CANCEL"):
+                continue
+            if cfdi.method == "PUE":
+                issued = cfdi.issued or row.issued
+                # Un pago anterior a la factura es anticipo: entra en el mes de la factura.
+                effective = max(row.paid, issued) if row.paid and issued else None
+                if effective and _month_key(effective) == month:
+                    add(PUE, cfdi, paid=row.paid, reason=f"Pagada el {row.paid:%d/%m/%Y}.")
+                elif row.paid is None and _month_key(issued) == month:
+                    add(PUE, cfdi, default=None, category="PUE sin pago registrado", reason="PUE del mes sin pago en el control de pagos.")
+            elif cfdi.method == "PPD":
+                total = cfdi.total or row.total
+                if _month_key(row.complement_date) == month:
+                    share = row.complement / total if total and ZERO < row.complement < total - Decimal("0.01") else ONE
+                    add(PPD, cfdi, share, row.complement_date, reason=f"Complemento con fecha {row.complement_date:%d/%m/%Y}.", extra=row.complement_date.isoformat())
+                elif _month_key(row.paid) == month and row.complement_date is None:
+                    share = row.paid_amount / total if total and ZERO < row.paid_amount < total - Decimal("0.01") else ONE
+                    no_complement(cfdi, share, row.paid)
         for cfdi in cfdis.values():
-            if cfdi.kind == "E" and _month_key(cfdi.issued) == key and not cancelled(cfdi.uuid):
-                month.entries.append(Entry(key, "Nota de crédito", cfdi, cfdi.issued, ONE, cfdi.operation, _credit_note(cfdi.amounts)))
+            if cfdi.kind == "I" and cfdi.uuid not in control and _month_key(cfdi.issued) == month and not cancelled(cfdi.uuid):
+                if cfdi.method == "PUE":
+                    add(PUE, cfdi, default=None, category="PUE sin pago registrado", reason="La factura no está en el control de pagos.")
+                else:
+                    sheet.review.append((cfdi.uuid, cfdi.issuer_name, "Factura PPD del mes que no está en el control de pagos."))
+    else:
+        for cfdi in cfdis.values():
+            if cancelled(cfdi.uuid):
+                continue
+            if cfdi.kind == "I" and cfdi.method == "PUE" and _month_key(cfdi.issued) == month:
+                add(PUE, cfdi, paid=cfdi.issued, reason="PUE: se considera pagada en su fecha.")
+            elif cfdi.kind == "P":
+                for payment in cfdi.payments:
+                    if _month_key(payment.paid) != month:
+                        continue
+                    invoice = cfdis.get(payment.document)
+                    share = payment.paid_amount / invoice.total if invoice and invoice.total else ONE
+                    amounts = payment.amounts
+                    if amounts is None:
+                        if invoice is None or not invoice.total:
+                            sheet.review.append((cfdi.uuid, cfdi.issuer_name, f"Complemento sin desglose de impuestos y sin el XML de la factura {payment.document}; no entró ({payment.paid_amount:,.2f})."))
+                            continue
+                        amounts = _scaled(invoice.amounts, share)
+                    add(PPD, cfdi, share, payment.paid, reason=f"Complemento con fecha de pago {payment.paid:%d/%m/%Y}.",
+                        extra=f"{payment.document}:{payment.paid.isoformat()}", invoice=invoice or cfdi, amounts=amounts)
 
-        for entry in month.entries:
-            for note in entry.cfdi.notes:
-                result.review.append((label, entry.cfdi.uuid, entry.cfdi.issuer_name, note))
-        _rows(result, month)
-        result.months.append(month)
+    for cfdi in cfdis.values():
+        if cfdi.kind == "E" and _month_key(cfdi.issued) == month and not cancelled(cfdi.uuid):
+            add(CREDIT, cfdi, reason="Va en devoluciones, descuentos y bonificaciones.", amounts=_credit_note(cfdi.amounts))
 
-    result.cancelled = sum(1 for cfdi in cfdis.values() if cancelled(cfdi.uuid))
-    return result
+    for entry in sheet.entries:
+        _check_declared(entry, declared, month)
+        for note in entry.cfdi.notes:
+            sheet.review.append((entry.cfdi.uuid, entry.cfdi.issuer_name, note))
+        if entry.cfdi.issuer == FOREIGN_RFC:
+            sheet.review.append((entry.cfdi.uuid, entry.cfdi.issuer_name, "Proveedor extranjero: capture número de identificación fiscal, nombre y país."))
+        entry.enters = entry.default
+    sheet.entries.sort(key=lambda entry: (entry.enters is not None, entry.cfdi.issuer_name, entry.cfdi.issued or date.min))
+    sheet.follow_up = follow_up(cfdis, complements, declared)
+    return sheet
 
 
-def make_diot(
-    base: Path | str,
-    rfc: str,
-    start: date,
-    end: date,
-    payments_file: Path | str | None = None,
-) -> DiotResult:
-    """
-    payments_file: opcional. Una cédula de impuestos (hojas «MM Recibidas»)
-    o un Excel con el control de pagos (hoja con UUID, Fecha Pago y Fecha CP).
-    """
+def _check_declared(entry: Entry, declared: dict[str, list[dict]], month: str) -> None:
+    """No contar dos veces lo que ya se declaró en otro mes."""
 
-    base = Path(base)
-    rfc = rfc.upper()
+    previous = [item for item in declared.get(entry.invoice, []) if item.get("mes") != month]
+    if not previous or entry.default is False:
+        return
+    months = ", ".join(month_label(item["mes"]) for item in previous)
+    share = sum((Decimal(str(item.get("proporcion", "1"))) for item in previous), ZERO)
+    if share >= Decimal("0.999"):
+        entry.default = False
+        entry.reason = f"Ya se declaró completa en {months}. {entry.reason}".strip()
+    elif share + entry.share > Decimal("1.001"):
+        entry.default = None
+        entry.reason = f"Ya se declaró {share:.0%} en {months}; con esto pasa de 100%. {entry.reason}".strip()
+
+
+def follow_up(cfdis, complements, declared) -> list[dict]:
+    """PPD que se declararon sin complemento y si ya llegó."""
+
+    rows = []
+    for invoice, items in declared.items():
+        item = next((item for item in items if item.get("tipo") == NO_COMPLEMENT), None)
+        if item is None:
+            continue
+        found = complements.get(invoice)
+        if found:
+            complement, payment = max(found, key=lambda pair: pair[1].paid)
+            status = f"Recibido: {complement.uuid} (pago {payment.paid:%d/%m/%Y})"
+        else:
+            status = "Pendiente: solicitarlo al proveedor"
+        cfdi = cfdis.get(invoice)
+        rows.append({
+            "folio": invoice, "rfc": item.get("rfc", ""), "proveedor": item.get("proveedor", ""),
+            "fecha": cfdi.issued if cfdi else None, "mes": item["mes"], "antecedente": item.get("antecedente", ""),
+            "recibido": bool(found), "estado": status,
+        })
+    return sorted(rows, key=lambda row: (row["recibido"], row["mes"], row["proveedor"]))
+
+
+def prepare(base: Path | str, rfc: str, month: str, payments_file: Path | str | None = None, folder: Path | None = None) -> Worksheet:
+    """Lee XML, metadata, pagos y lo ya declarado, y arma el papel de trabajo con sus decisiones guardadas."""
+
+    base, rfc = Path(base), rfc.upper()
     cfdis, xml_count = collect(base / "Recibidos" / rfc, rfc)
     _, metadata = saved_metadata(base / "RecibidosMetadata" / rfc)
     statuses = {uuid: str(row.get("Estatus", "")).strip() for uuid, row in metadata.items()}
@@ -743,116 +780,233 @@ def make_diot(
                     f"{payments_file.name} no tiene hojas «MM Recibidas» ni una hoja con las columnas "
                     "UUID, Fecha Pago y Fecha CP."
                 )
-    result = build(cfdis, rfc, start, end, statuses, cedula, control)
-    result.xml_count = xml_count
-    return result
+    declared = load_declared(folder) if folder else {}
+    sheet = build(cfdis, rfc, month, statuses, cedula, control, declared)
+    sheet.xml_count = xml_count
+    if folder:
+        apply_decisions(sheet, load_decisions(folder, month))
+    return sheet
 
 
 # ----------------------------------------------------------------------
-# Excel y archivo de texto
+# Decisiones aplicadas y lo declarado
 # ----------------------------------------------------------------------
 
-HEADER_FILL = PatternFill("solid", fgColor="0F766E")
-HEADER_FONT = Font(bold=True, color="FFFFFF")
-MONEY = "#,##0.00"
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporary.replace(path)
+
+
+def decisions_path(folder: Path, month: str) -> Path:
+    return folder / month / "decisiones.json"
+
+
+def load_decisions(folder: Path, month: str) -> dict[str, dict]:
+    return _read_json(decisions_path(folder, month)).get("decisiones", {})
+
+
+def save_decisions(sheet: Worksheet, folder: Path) -> None:
+    _write_json(decisions_path(folder, sheet.month), {
+        "aplicado": datetime.now().isoformat(timespec="seconds"),
+        "decisiones": {
+            entry.key: {"entra": entry.enters, "antecedente": entry.note}
+            for entry in sheet.entries if entry.enters is not None or entry.note
+        },
+    })
+
+
+def apply_decisions(sheet: Worksheet, decisions: dict[str, dict]) -> None:
+    for entry in sheet.entries:
+        saved = decisions.get(entry.key)
+        if saved is not None:
+            entry.enters = saved.get("entra", entry.default)
+            entry.note = saved.get("antecedente", "")
+
+
+def load_declared(folder: Path) -> dict[str, list[dict]]:
+    return _read_json(folder / "declaradas.json")
+
+
+def save_declared(sheet: Worksheet, folder: Path) -> None:
+    """Registra lo que se declaró en el mes (reemplaza lo que hubiera de ese mismo mes)."""
+
+    declared = load_declared(folder)
+    for invoice in list(declared):
+        declared[invoice] = [item for item in declared[invoice] if item.get("mes") != sheet.month]
+        if not declared[invoice]:
+            del declared[invoice]
+    for entry in sheet.included:
+        declared.setdefault(entry.invoice, []).append({
+            "mes": sheet.month, "tipo": entry.kind, "proporcion": str(round(entry.share, 6)),
+            "rfc": entry.cfdi.issuer, "proveedor": entry.cfdi.issuer_name, "antecedente": entry.note or entry.reason,
+        })
+    _write_json(folder / "declaradas.json", declared)
+
+
+# ----------------------------------------------------------------------
+# DIOT
+# ----------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class DiotRow:
+    name: str
+    rfc: str
+    fields: list[str]
+    totals: dict[str, Decimal]
+
+
+def _third_party(rfc: str) -> str:
+    return "05" if rfc == FOREIGN_RFC else "15" if rfc == GLOBAL_RFC else "04"
+
+
+def _pesos(value: Decimal) -> int:
+    return int(value.quantize(ONE, rounding=ROUND_HALF_UP))
+
+
+def diot_rows(entries: list[Entry]) -> tuple[list[DiotRow], list[tuple[str, str]]]:
+    """Renglones de la carga batch (por proveedor y tipo de operación) y avisos."""
+
+    groups: dict[tuple[str, str, str], dict[str, Decimal]] = defaultdict(_empty)
+    names: dict[tuple[str, str, str], str] = {}
+    for entry in entries:
+        third = _third_party(entry.cfdi.issuer)
+        key = (third, "87" if third == "15" else entry.operation, entry.cfdi.issuer)
+        names.setdefault(key, entry.cfdi.issuer_name)
+        for name, value in entry.amounts.items():
+            groups[key][name] += value
+    rows, warnings = [], []
+    for key in sorted(groups, key=lambda item: (names[item], item)):
+        third, operation, rfc = key
+        totals = groups[key]
+        fields = [""] * len(FIELDS)
+        fields[0], fields[1], fields[53] = third, operation, "01"
+        fields[2] = rfc if third == "04" else ""
+        for name, number in AMOUNT_FIELD.items():
+            value = _pesos(totals[name])
+            if value < 0:
+                warnings.append((names[key], f"{AMOUNT_NAMES[name]} quedó negativo ({value:,}) por notas de crédito; se dejó en blanco."))
+                value = 0
+            fields[number - 1] = str(value) if value else ""
+        if not any(fields[number - 1] for number in AMOUNT_FIELD.values()):
+            warnings.append((names[key], "Sin importes: no se puso el renglón."))
+            continue
+        rows.append(DiotRow(names[key], rfc, fields, totals))
+    return rows, warnings
 
 
 def batch_line(fields: list[str]) -> str:
     return "|".join(fields)
 
 
-def write_text(month: MonthResult, folder: Path, rfc: str) -> Path:
-    path = folder / f"DIOT {rfc} {month.month}.txt"
-    path.write_text("\n".join(batch_line(row) for row in month.rows) + ("\n" if month.rows else ""), encoding="utf-8")
+def write_text(rows: list[DiotRow], path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(batch_line(row.fields) + "\n" for row in rows), encoding="utf-8")
     return path
 
 
-def _header(sheet, titles, widths=None, row=1) -> None:
+# ----------------------------------------------------------------------
+# Excel
+# ----------------------------------------------------------------------
+
+HEADER_FILL = PatternFill("solid", fgColor="0F766E")
+HEADER_FONT = Font(bold=True, color="FFFFFF")
+STATE_FILLS = {True: PatternFill("solid", fgColor="DCFCE7"), False: PatternFill("solid", fgColor="F1F5F9"), None: PatternFill("solid", fgColor="FEF3C7")}
+MONEY = "#,##0.00"
+STATE_TEXT = {True: "Sí", False: "No", None: "Por validar"}
+
+
+def _header(sheet, titles, widths=None) -> None:
     for column, title in enumerate(titles, start=1):
-        cell = sheet.cell(row, column, title)
+        cell = sheet.cell(1, column, title)
         cell.fill, cell.font = HEADER_FILL, HEADER_FONT
         cell.alignment = Alignment(wrap_text=True, vertical="center")
         sheet.column_dimensions[get_column_letter(column)].width = (widths or {}).get(column, 14)
-    sheet.freeze_panes = sheet.cell(row + 1, 1)
+    sheet.freeze_panes = "A2"
 
 
-def _totals(month: MonthResult) -> dict[str, Decimal]:
+def totals_of(entries: list[Entry]) -> dict[str, Decimal]:
     totals = _empty()
-    for entry in month.entries:
+    for entry in entries:
         for name, value in entry.amounts.items():
             totals[name] += value
     return totals
 
 
-def write_excel(result: DiotResult, output: Path | str) -> list[Path]:
+def write_excel(sheet: Worksheet, output: Path | str, rows: list[DiotRow] | None = None) -> Path:
+    """Papel de trabajo del mes y, si ya se generó, la DIOT."""
+
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     book = Workbook()
-
-    summary = book.active
-    summary.title = "Resumen"
-    titles = ["Mes", "Origen", "Renglones DIOT", "Facturas PUE", "Complementos", "Notas de crédito",
-              "Valor 16%", "IVA 16%", "Valor 8%", "IVA 8%", "Valor 0%", "Exento", "No objeto",
-              "Devoluciones", "IVA retenido", "IVA acreditable", "IVA del mes en la cédula", "Diferencia"]
-    _header(summary, titles, {1: 16, 2: 20})
-    for month in result.months:
-        totals = _totals(month)
-        count = defaultdict(int)
-        for entry in month.entries:
-            count["Nota de crédito" if entry.source == "Nota de crédito" else "Complemento de pago" if entry.source == "Complemento de pago" else "PUE"] += 1
-        vat = totals["i16"] + totals["i8"]
-        cedula = month.cedula_vat
-        summary.append([
-            month_label(month.month), month.source, len(month.rows), count["PUE"], count["Complemento de pago"],
-            count["Nota de crédito"], totals["b16"], totals["i16"], totals["b8"], totals["i8"], totals["b0"],
-            totals["exe"], totals["noobj"], totals["dev16"] + totals["dev8"], totals["ret_iva"], vat,
-            cedula if cedula is not None else "", (vat - cedula) if cedula is not None else "",
+    work = book.active
+    work.title = "Papel de trabajo"
+    _header(work, ["¿Entra?", "Categoría", "Motivo", "Antecedente", "Fecha", "Fecha de pago", "RFC", "Proveedor",
+                   "Tipo de operación", "Método", "Proporción", *[AMOUNT_NAMES[name] for name in AMOUNTS],
+                   "Folio factura", "Folio CFDI", "Archivo"],
+            {1: 12, 2: 28, 3: 50, 4: 40, 8: 34, 9: 24, 23: 38, 24: 38, 25: 50})
+    for entry in sheet.entries:
+        work.append([
+            STATE_TEXT[entry.enters], entry.category, entry.reason, entry.note, entry.cfdi.issued, entry.paid,
+            entry.cfdi.issuer, entry.cfdi.issuer_name, OPERATION.get(entry.operation, entry.operation),
+            entry.cfdi.method or "P", float(entry.share), *[entry.amounts[name] for name in AMOUNTS],
+            entry.invoice, entry.cfdi.uuid, str(entry.cfdi.path),
         ])
-    for row in summary.iter_rows(min_row=2, min_col=7):
+        work.cell(work.max_row, 1).fill = STATE_FILLS[entry.enters]
+    for row in work.iter_rows(min_row=2):
+        row[4].number_format = row[5].number_format = "dd/mm/yyyy"
+        row[10].number_format = "0.0000"
+        for cell in row[11:22]:
+            cell.number_format = MONEY
+    work.auto_filter.ref = work.dimensions
+
+    if rows is not None:
+        diot = book.create_sheet(f"DIOT {sheet.month}", 0)
+        _header(diot, ["Proveedor", *[f"{number}. {title}" for number, title in enumerate(FIELDS, start=1)],
+                       "Línea para el archivo de texto"], {1: 34, 2: 9, 3: 9, 4: 15, 56: 60})
+        diot.row_dimensions[1].height = 75
+        for row in rows:
+            diot.append([row.name, *[int(value) if index >= 7 and value.isdigit() else value for index, value in enumerate(row.fields)], batch_line(row.fields)])
+        book.active = 0
+
+    summary = book.create_sheet("Resumen")
+    _header(summary, ["Concepto", "Facturas", *[AMOUNT_NAMES[name] for name in AMOUNTS], "IVA acreditable"], {1: 30})
+    groups = [("Entra en la DIOT", sheet.included), ("No entra", [entry for entry in sheet.entries if entry.enters is False]),
+              ("Por validar", sheet.pending)]
+    for label in dict.fromkeys(entry.category for entry in sheet.included):
+        groups.append((f"  Entra: {label}", [entry for entry in sheet.included if entry.category == label]))
+    for label, entries in groups:
+        totals = totals_of(entries)
+        summary.append([label, len(entries), *[totals[name] for name in AMOUNTS], totals["i16"] + totals["i8"]])
+    if sheet.cedula_vat is not None:
+        summary.append(["IVA del mes en la cédula", "", *[""] * len(AMOUNTS), sheet.cedula_vat])
+    for row in summary.iter_rows(min_row=2, min_col=3):
         for cell in row:
             cell.number_format = MONEY
-    if result.months and any(month.source != "XML" for month in result.months):
-        summary.append([])
-        summary.append(["«Cédula de impuestos»: facturas marcadas Sí en la hoja «MM Recibidas». "
-                        "«Control de pagos»: PUE por la fecha de pago (o de la factura si se pagó antes) y "
-                        "PPD por la fecha del complemento. Las notas de crédito se toman de los XML por su fecha."])
 
-    texts = []
-    for month in result.months:
-        sheet = book.create_sheet(f"DIOT {month.month}")
-        _header(sheet, ["Proveedor", *[f"{number}. {title}" for number, title in enumerate(FIELDS, start=1)],
-                        "Línea para el archivo de texto"], {1: 34, 2: 9, 3: 9, 4: 15, 56: 60})
-        sheet.row_dimensions[1].height = 75
-        for name, fields in zip(month.names, month.rows):
-            values = [int(value) if value.isdigit() and index >= 7 else value for index, value in enumerate(fields)]
-            sheet.append([name, *values, batch_line(fields)])
-        for column in range(9, 56):
-            sheet.column_dimensions[get_column_letter(column)].width = 11
-        texts.append(write_text(month, output.parent, result.rfc))
-
-    detail = book.create_sheet("Detalle")
-    _header(detail, ["Mes", "Origen", "UUID", "Fecha", "Fecha de pago", "RFC", "Proveedor", "Tipo de operación",
-                     "Proporción", *[AMOUNT_NAMES[name] for name in AMOUNTS], "Archivo"],
-            {3: 38, 7: 34, 8: 22, 21: 50})
-    for month in result.months:
-        for entry in sorted(month.entries, key=lambda item: (item.cfdi.issuer_name, item.paid or date.min)):
-            detail.append([
-                month_label(month.month), entry.source, entry.cfdi.uuid, entry.cfdi.issued, entry.paid,
-                entry.cfdi.issuer, entry.cfdi.issuer_name, OPERATION.get(entry.operation, entry.operation),
-                float(entry.share), *[entry.amounts[name] for name in AMOUNTS], str(entry.cfdi.path),
-            ])
-    for row in detail.iter_rows(min_row=2):
-        row[3].number_format = row[4].number_format = "dd/mm/yyyy"
-        row[8].number_format = "0.0000"
-        for cell in row[9:20]:
-            cell.number_format = MONEY
-
-    review = book.create_sheet("Revisar")
-    _header(review, ["Mes", "UUID", "Proveedor", "Qué revisar"], {2: 38, 3: 34, 4: 90})
-    for item in result.review:
-        review.append(list(item))
-    if not result.review:
-        review.append(["", "", "", "Sin avisos."])
+    if sheet.follow_up:
+        follow = book.create_sheet("Seguimiento complementos")
+        _header(follow, ["Estado", "Proveedor", "RFC", "Folio factura", "Fecha factura", "Declarada en", "Antecedente"],
+                {1: 60, 2: 34, 3: 15, 4: 38, 7: 50})
+        for row in sheet.follow_up:
+            follow.append([row["estado"], row["proveedor"], row["rfc"], row["folio"], row["fecha"], month_label(row["mes"]), row["antecedente"]])
+            follow.cell(follow.max_row, 1).fill = STATE_FILLS[True if row["recibido"] else None]
+            follow.cell(follow.max_row, 5).number_format = "dd/mm/yyyy"
+    if sheet.review:
+        review = book.create_sheet("Revisar")
+        _header(review, ["Folio", "Proveedor", "Qué revisar"], {1: 38, 2: 34, 3: 90})
+        for item in sheet.review:
+            review.append(list(item))
 
     book.save(output)
-    return texts
+    return output

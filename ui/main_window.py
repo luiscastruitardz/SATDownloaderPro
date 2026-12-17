@@ -35,6 +35,7 @@ from ui import theme
 from ui.context import AppContext
 from ui.pages.companies import CompaniesPage
 from ui.pages.dashboard import DashboardPage
+from ui.pages.diot import DiotPage
 from ui.pages.downloads import DownloadsPage
 from ui.pages.portal import PortalPage
 from ui.pages.reports import ReportsPage
@@ -47,6 +48,7 @@ SECTIONS = (
     ("download", "Descarga masiva", PortalPage),
     ("cloud", "WebService", DownloadsPage),
     ("report", "Reportes", ReportsPage),
+    ("diot", "DIOT", DiotPage),
     ("clock", "Descarga automática", SchedulePage),
     ("company", "Empresas y e.firma", CompaniesPage),
     ("settings", "Configuración", SettingsPage),
