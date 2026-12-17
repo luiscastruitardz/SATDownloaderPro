@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from core.profile import Profile
 from database.download_store import DownloadStore
 from sat.credential_store import CredentialStore
 from sat.download_flow import DownloadFlow
@@ -76,6 +77,7 @@ class Workspace:
     log_file: Path
     packages_dir: Path
     default_cfdi_dir: Path
+    profile: Profile = field(default_factory=Profile)
 
     @classmethod
     def default(cls) -> "Workspace":
@@ -87,6 +89,7 @@ class Workspace:
             log_file=Paths.LOGS / "descarga_programada.log",
             packages_dir=Paths.DOWNLOADS / "paquetes",
             default_cfdi_dir=Paths.DOWNLOADS / "DescargaMasiva",
+            profile=Profile.load(),
         )
 
     # -- configuración ----------------------------------------------------
@@ -105,6 +108,8 @@ class Workspace:
 
     @property
     def cfdi_folder(self) -> Path:
+        if self.profile.restricted and self.profile.folder:
+            return Path(self.profile.folder)
         value = self.read_config().get(CONFIG_KEY)
         return Path(value) if value else self.default_cfdi_dir
 

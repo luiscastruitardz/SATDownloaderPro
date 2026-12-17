@@ -36,3 +36,8 @@ certificados/*
 data/efirmas.json
 data/*.tmp
 data/descarga.lock
+
+# Instalador (scripts/crear_instalador.py)
+build/
+dist/
+perfil.json

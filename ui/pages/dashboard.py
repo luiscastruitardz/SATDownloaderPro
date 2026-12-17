@@ -146,6 +146,11 @@ class DashboardPage(QWidget):
         layout.addWidget(self.activity)
         layout.addStretch()
 
+        if ctx.profile.restricted:
+            # Equipo de pólizas: sin e.firma, WebService ni descarga automática.
+            for widget in (self.kpi_open, self.kpi_auto, self.kpi_fiel, self.activity):
+                widget.hide()
+
     # ------------------------------------------------------------------
 
     def _coverage_card(self) -> Card:
@@ -153,8 +158,8 @@ class DashboardPage(QWidget):
             "Cobertura",
             "XML guardados por mes en la carpeta de descargas. Los meses en gris no tienen "
             "XML; un borde ámbar indica una descarga en proceso. Clic en un mes para abrir su carpeta. "
-            "«Metadata vs XML» compara los CFDI vigentes de la metadata guardada (sin cancelados) "
-            "con los XML descargados.",
+            "«Metadata vs XML» (si hay metadata guardada) compara los CFDI vigentes de la metadata "
+            "(sin cancelados) con los XML descargados.",
         )
         self.coverage_title = card.head.itemAt(0).widget()
         self.year = QComboBox()
@@ -183,14 +188,16 @@ class DashboardPage(QWidget):
                 tile = CoverageTile()
                 self.grid.addWidget(tile, row, column + 1)
                 self.tiles[(side, column)] = tile
-        caption = QLabel("Metadata vs XML")
+        caption = self.check_caption = QLabel("Metadata vs XML")
         caption.setObjectName("muted")
         caption.setStyleSheet("font-weight: 600; padding-top: 6px;")
         self.grid.addWidget(caption, 3, 0, 1, 13)
+        self.check_names = []
         for row, side in enumerate(("Recibidos", "Emitidos"), start=4):
             name = QLabel(side)
             name.setFixedWidth(84)
             self.grid.addWidget(name, row, 0)
+            self.check_names.append(name)
             for column in range(12):
                 tile = CheckTile()
                 self.grid.addWidget(tile, row, column + 1)
@@ -214,6 +221,11 @@ class DashboardPage(QWidget):
         return card
 
     def _go_download(self) -> None:
+        if self.ctx.profile.restricted:
+            from ui.pages.portal import PortalPage
+
+            self.window.go_to(PortalPage)
+            return
         from ui.pages.downloads import DownloadsPage
 
         self.window.go_to(DownloadsPage)
@@ -263,8 +275,9 @@ class DashboardPage(QWidget):
 
         self.open_requests = open_requests
         self._show_coverage()
-        self._fill_activity(requests[:6], now)
-        self._load_task_status()
+        if not self.ctx.profile.restricted:
+            self._fill_activity(requests[:6], now)
+            self._load_task_status()
 
     def _fill_years(self, base, rfc, today: date) -> None:
         chosen = self.year.currentData()
@@ -297,9 +310,16 @@ class DashboardPage(QWidget):
         self._load_checks(base, rfc, months)
 
     def _load_checks(self, base, rfc, months) -> None:
+        # Sin metadata guardada de la empresa (por ejemplo, en un equipo de
+        # pólizas que solo ve la carpeta de XML) no se muestran los renglones.
+        has_metadata = bool(rfc) and any(
+            (base / folder / rfc).is_dir() for folder in ("RecibidosMetadata", "EmitidosMetadata")
+        )
+        for widget in (self.check_caption, *self.check_names, *self.checks.values()):
+            widget.setVisible(has_metadata)
         for tile in self.checks.values():
-            tile.set(None, loading=bool(rfc))
-        if not rfc:
+            tile.set(None, loading=has_metadata)
+        if not has_metadata:
             return
         key = (rfc, tuple(months))
         self._checks_key = key

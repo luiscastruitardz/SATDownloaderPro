@@ -38,6 +38,12 @@ class AppContext(QObject):
     def __init__(self, workspace: Workspace, auto_process: bool = True, gateway_factory=None) -> None:
         super().__init__()
         self.workspace = workspace
+        self.profile = workspace.profile
+        if self.profile.restricted:
+            # Equipo de pólizas: las empresas del perfil, sin e.firma.
+            credentials = workspace.credentials()
+            for rfc, name in self.profile.companies:
+                credentials.add_company(rfc, name)
         self.store = workspace.open_store()
         self.rfc = self._initial_company()
 
@@ -99,7 +105,9 @@ class AppContext(QObject):
         self._submit.emit(self.rfc, requests)
 
     def process_due(self) -> None:
-        if self.rfc:
+        # Las solicitudes de WebService necesitan la e.firma; los equipos de
+        # pólizas no la tienen ni hacen solicitudes.
+        if self.rfc and not self.profile.restricted:
             self._process.emit(self.rfc)
 
     def verify(self, request_id: str) -> None:

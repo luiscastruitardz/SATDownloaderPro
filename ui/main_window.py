@@ -53,10 +53,21 @@ SECTIONS = (
 )
 
 
+# Equipos de pólizas (perfil restringido): bajar recibidos y ver reportes.
+RESTRICTED_PAGES = (DashboardPage, PortalPage, ReportsPage)
+
+
+def sections_for(profile) -> tuple:
+    if profile.restricted:
+        return tuple(section for section in SECTIONS if section[2] in RESTRICTED_PAGES)
+    return SECTIONS
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self.ctx = ctx
+        self.sections = sections_for(ctx.profile)
         self.setWindowTitle(Constants.APP_NAME)
         self.setWindowIcon(theme.app_icon())
         self.resize(1360, 860)
@@ -80,7 +91,7 @@ class MainWindow(QMainWindow):
 
         self.toast = Toast(self)
         self.pages = []
-        for _, _, page_class in SECTIONS:
+        for _, _, page_class in self.sections:
             page = page_class(ctx, self)
             page.setObjectName("page")
             page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -118,7 +129,7 @@ class MainWindow(QMainWindow):
         names.setSpacing(0)
         name = QLabel("SAT Downloader")
         name.setObjectName("brandName")
-        tag = QLabel("Descarga masiva de CFDI")
+        tag = QLabel("Equipo de pólizas" if self.ctx.profile.restricted else "Descarga masiva de CFDI")
         tag.setObjectName("brandTag")
         names.addWidget(name)
         names.addWidget(tag)
@@ -145,7 +156,7 @@ class MainWindow(QMainWindow):
 
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
-        for index, (icon, text, _) in enumerate(SECTIONS):
+        for index, (icon, text, _) in enumerate(self.sections):
             button = QPushButton(f"  {text}")
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -222,7 +233,7 @@ class MainWindow(QMainWindow):
         self.pages[index].refresh()
 
     def go_to(self, page_class) -> None:
-        for index, (_, _, cls) in enumerate(SECTIONS):
+        for index, (_, _, cls) in enumerate(self.sections):
             if cls is page_class:
                 self.go(index)
 

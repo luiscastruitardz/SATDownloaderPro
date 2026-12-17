@@ -17,7 +17,23 @@ Responsabilidades:
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
+
+
+def _data_root() -> Path:
+    """
+    Donde viven los datos (configuración, registro, bitácoras, paquetes).
+    En el proyecto, la carpeta del proyecto; instalada como .exe, la carpeta
+    del usuario de Windows (%LOCALAPPDATA%\\SATDownloaderPro), porque la
+    carpeta del programa puede ser de solo lectura.
+    """
+
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "SATDownloaderPro"
+    return Path(__file__).resolve().parent.parent
 
 
 class Paths:
@@ -31,29 +47,31 @@ class Paths:
 
     ROOT = Path(__file__).resolve().parent.parent
 
+    HOME = _data_root()
+
     # -------------------------------------------------------------------------
     # Directorios principales
     # -------------------------------------------------------------------------
 
-    CONFIG = ROOT / "config"
+    CONFIG = HOME / "config"
 
-    DATA = ROOT / "data"
+    DATA = HOME / "data"
 
     CACHE = DATA / "cache"
 
-    DATABASE = ROOT / "database"
+    DATABASE = HOME / "database"
 
-    DOWNLOADS = ROOT / "downloads"
+    DOWNLOADS = HOME / "downloads"
 
-    LOGS = ROOT / "logs"
+    LOGS = HOME / "logs"
 
     RESOURCES = ROOT / "resources"
 
-    CERTIFICATES = ROOT / "certificados"
+    CERTIFICATES = HOME / "certificados"
 
     DOCS = ROOT / "docs"
 
-    XML = ROOT / "data_xml"
+    XML = HOME / "data_xml"
 
     # -------------------------------------------------------------------------
     # Archivos principales
