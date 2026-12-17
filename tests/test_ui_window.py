@@ -120,9 +120,13 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(self.workspace.lock_file.exists())
 
     def test_busy_lock_is_reported_not_raised(self):
+        from PySide6.QtCore import Qt
+
         ctx = self._direct()
         statuses = []
-        ctx.worker.status.connect(statuses.append)
+        # El trabajador vive en otro hilo: sin conexión directa el aviso llega
+        # después y la prueba falla de vez en cuando.
+        ctx.worker.status.connect(statuses.append, Qt.ConnectionType.DirectConnection)
 
         with self.workspace.lock():
             ctx.worker.process_due(RFC)
