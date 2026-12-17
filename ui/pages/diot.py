@@ -57,6 +57,12 @@ FILTERS = {
     "Entran": lambda entry: entry.enters is True,
     "No entran": lambda entry: entry.enters is False,
 }
+METHODS = {
+    "PUE y PPD": None,
+    "Solo PUE": (diot.PUE,),
+    "Solo PPD": (diot.PPD, diot.NO_COMPLEMENT),
+    "Notas de crédito": (diot.CREDIT,),
+}
 STATE = {
     True: ("Sí", theme.GREEN, theme.GREEN_SOFT),
     False: ("No", theme.MUTED, theme.SLATE_SOFT),
@@ -78,6 +84,17 @@ def month_options(today: date, count: int = 24) -> list[str]:
         keys.append(f"{year:04d}-{month:02d}")
         year, month = (year - 1, 12) if month == 1 else (year, month - 1)
     return keys
+
+
+def visible_entries(entries: list[diot.Entry], state: str, method: str, touched: set[str]) -> list[diot.Entry]:
+    """Filas a mostrar. En «Por validar» siguen las ya marcadas hasta que se apliquen."""
+
+    kinds = METHODS[method]
+    return [
+        entry for entry in entries
+        if (kinds is None or entry.kind in kinds)
+        and (FILTERS[state](entry) or (state == "Por validar" and entry.key in touched))
+    ]
 
 
 def money(value: Decimal) -> str:
@@ -185,6 +202,8 @@ class DiotPage(QWidget):
         self.sheet: diot.Worksheet | None = None
         self._loading = ""
         self._dirty = False
+        self._touched: set[str] = set()
+        """Filas marcadas desde el último «Aplicar»."""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(36, 30, 36, 30)
@@ -252,6 +271,12 @@ class DiotPage(QWidget):
         self.filter = QComboBox()
         self.filter.addItems(FILTERS)
         self.filter.currentIndexChanged.connect(lambda _: self._show_rows())
+        self.method = QComboBox()
+        self.method.addItems(METHODS)
+        self.method.currentIndexChanged.connect(lambda _: self._show_rows())
+        self.select_all = QPushButton("Seleccionar todas")
+        self.select_all.setToolTip("Selecciona las filas que se ven con los filtros elegidos.")
+        self.select_all.clicked.connect(self._select_all)
         self.note = QLineEdit()
         self.note.setPlaceholderText("Antecedente para las seleccionadas (por ejemplo: complemento solicitado el 17/12)")
         self.yes = QPushButton("Sí entra")
@@ -259,6 +284,8 @@ class DiotPage(QWidget):
         self.yes.clicked.connect(lambda: self._decide(True))
         self.no.clicked.connect(lambda: self._decide(False))
         tools.addWidget(self.filter)
+        tools.addWidget(self.method)
+        tools.addWidget(self.select_all)
         tools.addWidget(self.note, 1)
         tools.addWidget(self.yes)
         tools.addWidget(self.no)
@@ -420,13 +447,15 @@ class DiotPage(QWidget):
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         sheet = self.sheet
-        entries = [entry for entry in sheet.entries if FILTERS[self.filter.currentText()](entry)] if sheet else []
+        if sheet is None or not self._dirty:
+            self._touched.clear()
+        entries = visible_entries(
+            sheet.entries, self.filter.currentText(), self.method.currentText(), self._touched
+        ) if sheet else []
         self.table.setRowCount(len(entries))
         for row, entry in enumerate(entries):
-            text, color, soft = STATE[entry.enters]
-            state = _item(text)
-            state.setForeground(QBrush(QColor(color)))
-            state.setBackground(QBrush(QColor(soft)))
+            state = _item("")
+            self._paint_state(state, entry.enters)
             state.setData(Qt.ItemDataRole.UserRole, entry.key)
             values = {
                 CATEGORY: entry.category, SUPPLIER: entry.cfdi.issuer_name, RFC: entry.cfdi.issuer,
@@ -448,10 +477,21 @@ class DiotPage(QWidget):
         self._show_summary()
         self._show_follow()
 
+    @staticmethod
+    def _paint_state(item: QTableWidgetItem, enters: bool | None) -> None:
+        text, color, soft = STATE[enters]
+        item.setText(text)
+        item.setForeground(QBrush(QColor(color)))
+        item.setBackground(QBrush(QColor(soft)))
+
+    def _select_all(self) -> None:
+        self.table.selectAll()
+        self.table.setFocus()
+
     def _show_summary(self) -> None:
         sheet = self.sheet
         ready = sheet is not None
-        for widget in (self.filter, self.note, self.yes, self.no, self.export, self.apply, self.generate):
+        for widget in (self.filter, self.method, self.select_all, self.note, self.yes, self.no, self.export, self.apply, self.generate):
             widget.setEnabled(ready)
         if not ready:
             self.summary.setText("Elija el mes y presione «Cargar facturas»." if self.ctx.rfc else "Agregue una empresa.")
@@ -500,8 +540,19 @@ class DiotPage(QWidget):
             if note:
                 entry.note = note
         self._dirty = True
+        self._touched.update(entry.key for entry in entries)
         self.note.clear()
-        self._show_rows()
+        # Solo se repintan las filas marcadas: la tabla no se recorre ni pierde la selección.
+        marked = {entry.key: entry for entry in entries}
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            state = self.table.item(row, ENTERS)
+            entry = marked.get(state.data(Qt.ItemDataRole.UserRole))
+            if entry is not None:
+                self._paint_state(state, entry.enters)
+                self.table.item(row, NOTE).setText(entry.note)
+        self.table.blockSignals(False)
+        self._show_summary()
         pending = len(self.sheet.pending)
         self._say(f"{len(entries)} marcada(s) «{'Sí' if enters else 'No'}». "
                   + (f"Faltan {pending} por validar. " if pending else "Ya no queda nada por validar. ")
@@ -550,6 +601,7 @@ class DiotPage(QWidget):
         reason = self._blocked()
         if reason:
             if self.sheet is not None and self.sheet.pending:
+                self.method.setCurrentIndex(0)
                 self.filter.setCurrentText("Por validar")
             self._say(reason, theme.AMBER)
             self.window.toast.show_message(reason, "warn")

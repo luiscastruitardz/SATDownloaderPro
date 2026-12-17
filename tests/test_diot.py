@@ -219,6 +219,20 @@ class DiotTests(unittest.TestCase):
 
 
 class PageTests(unittest.TestCase):
+    def test_visible_entries(self):
+        from types import SimpleNamespace as Item
+
+        from ui.pages.diot import visible_entries
+
+        pue = Item(key="a", kind=diot.PUE, enters=None)
+        ppd = Item(key="b", kind=diot.NO_COMPLEMENT, enters=None)
+        done = Item(key="c", kind=diot.PUE, enters=True)
+        entries = [pue, ppd, done]
+        self.assertEqual(visible_entries(entries, "Por validar", "PUE y PPD", set()), [pue, ppd])
+        self.assertEqual(visible_entries(entries, "Por validar", "Solo PPD", set()), [ppd])
+        # Marcada y sin aplicar: sigue en su lugar.
+        self.assertEqual(visible_entries(entries, "Por validar", "Solo PUE", {"c"}), [pue, done])
+
     def test_months(self):
         from ui.pages.diot import month_options
 
