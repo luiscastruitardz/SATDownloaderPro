@@ -84,6 +84,7 @@ ICONS = {
     "download": "",
     "report": "",
     "diot": "\ue9d5",
+    "taxes": "\ue8ef",
     "company": "",
     "clock": "",
     "settings": "",

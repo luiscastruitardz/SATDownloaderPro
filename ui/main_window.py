@@ -41,6 +41,7 @@ from ui.pages.portal import PortalPage
 from ui.pages.reports import ReportsPage
 from ui.pages.schedule import SchedulePage
 from ui.pages.settings import SettingsPage
+from ui.pages.taxes import TaxesPage
 from ui.widgets import Toast
 
 SECTIONS = (
@@ -49,6 +50,7 @@ SECTIONS = (
     ("cloud", "WebService", DownloadsPage),
     ("report", "Reportes", ReportsPage),
     ("diot", "DIOT", DiotPage),
+    ("taxes", "Impuestos", TaxesPage),
     ("clock", "Descarga automática", SchedulePage),
     ("company", "Empresas y e.firma", CompaniesPage),
     ("settings", "Configuración", SettingsPage),

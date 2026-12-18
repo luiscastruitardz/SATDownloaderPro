@@ -1,0 +1,251 @@
+"""
+===============================================================================
+SAT Downloader Pro
+Archivo    : reports/tax_sources.py
+Versión    : 1.0.0
+Autor      : Luis Castruita
+
+Descripción:
+    Datos para la cédula de impuestos que no salen de los XML:
+
+    - Visor de nóminas del SAT (DetalleMensual.RFC..AAAA.xlsx).
+    - Auxiliares de Microsip («Mayores y auxiliares»). Las cuentas se
+      reconocen por su nombre, no por su número, para que sirva en
+      cualquier empresa.
+
+    Se leen con calamine: los Excel de Microsip traen atributos que openpyxl
+    no acepta.
+===============================================================================
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from reports.diot import MONTHS, ZERO
+
+CENT = Decimal("0.01")
+
+
+def plain(value) -> str:
+    """Minúsculas, sin acentos y con espacios sencillos."""
+
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    return " ".join("".join(char for char in text if not unicodedata.combining(char)).lower().split())
+
+
+def amount(value) -> Decimal | None:
+    if value is None or isinstance(value, (bool, date)):
+        return None
+    try:
+        return Decimal(str(value).replace("$", "").replace(",", "").strip()).quantize(CENT)
+    except InvalidOperation:
+        return None
+
+
+def _day(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    for pattern in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(str(value).strip()[:10], pattern).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _sheets(path: Path | str) -> list[tuple[str, list[list]]]:
+    from python_calamine import CalamineError, CalamineWorkbook
+
+    try:
+        book = CalamineWorkbook.from_path(str(path))
+        return [(name, book.get_sheet_by_name(name).to_python()) for name in book.sheet_names]
+    except CalamineError as error:
+        raise ValueError(f"No se pudo leer {Path(path).name}: {error}") from error
+
+
+# ----------------------------------------------------------------------
+# Visor de nóminas
+# ----------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class PayrollView:
+    """Resumen de pagos de nómina de un mes."""
+
+    workers: int
+    paid: Decimal
+    exempt: Decimal
+    isr: Decimal
+
+
+VIEW_LABELS = {
+    "numero de trabajadores por sueldos": "workers",
+    "pagos de sueldos": "paid",
+    "pagos exentos de sueldos": "exempt",
+    "total isr retenido por sueldos": "isr",
+}
+
+
+def find_payroll_view(folder: Path, rfc: str, year: int) -> Path | None:
+    """El visor de nóminas más reciente de la empresa en la carpeta."""
+
+    found = list(folder.glob(f"DetalleMensual.{rfc}*{year}*.xlsx")) if folder.is_dir() else []
+    return max(found, key=lambda path: path.stat().st_mtime, default=None)
+
+
+def read_payroll_view(path: Path | str, rfc: str, month: str) -> PayrollView | None:
+    """Datos del mes; None si el visor todavía no trae ese mes."""
+
+    path = Path(path)
+    year, number = (int(part) for part in month.split("-"))
+    years = {int(value) for value in re.findall(r"(?<!\d)20\d\d(?!\d)", path.stem)}
+    if years and year not in years:
+        raise ValueError(f"{path.name} es de {min(years)} y el mes es de {year}.")
+    rows = next((rows for name, rows in _sheets(path) if plain(name) == "detallemensual"), None)
+    if rows is None:
+        raise ValueError(f"{path.name} no es el visor de nóminas del SAT (falta la hoja DetalleMensual).")
+    owners = {str(cell).strip().upper() for row in rows[:12] for cell in row
+              if re.fullmatch(r"[A-Z&Ñ]{3,4}\d{6}[A-Z0-9]{3}", str(cell).strip().upper())}
+    if rfc.upper() not in owners:
+        raise ValueError(f"{path.name} no es de {rfc}" + (f" (es de {', '.join(sorted(owners))})." if owners else "."))
+
+    column = None
+    values: dict[str, Decimal] = {}
+    for row in rows:
+        labels = [plain(cell) for cell in row]
+        if column is None:
+            if "concepto" in labels and MONTHS[number - 1] in labels:
+                column = labels.index(MONTHS[number - 1])
+            continue
+        key = VIEW_LABELS.get(next((label for label in labels if label), ""))
+        if key and key not in values and column < len(row):
+            value = amount(row[column])
+            if value is not None:
+                values[key] = value
+    if column is None:
+        raise ValueError(f"{path.name} no tiene la tabla de conceptos por mes.")
+    if not values.get("paid"):
+        return None
+    return PayrollView(int(values.get("workers", ZERO)), values["paid"], values.get("exempt", ZERO), values.get("isr", ZERO))
+
+
+# ----------------------------------------------------------------------
+# Auxiliares de Microsip
+# ----------------------------------------------------------------------
+
+ACCOUNT = re.compile(r"\d{3}(\.\d+)+")
+
+VAT_CHARGED, VAT_CREDIT, VAT_WITHHELD = "iva_cobrado", "iva_acreditable", "iva_retenido"
+ISR_FEES, ISR_RESICO, ISR_WAGES, WAGES = "isr_honorarios", "isr_resico", "isr_sueldos", "sueldos"
+
+
+def account_kind(number: str, name: str) -> str | None:
+    """Qué impuesto lleva la cuenta, por su nombre. Las «pendientes de pago» no cuentan."""
+
+    text = plain(name)
+    words = set(re.findall(r"[a-z]+", text))
+    if number.startswith("603."):
+        return WAGES
+    if words & {"pte", "pendiente", "pend"}:
+        return None
+    withheld = any(word.startswith("ret") for word in words)
+    if withheld and "isr" in words:
+        if any(word.startswith(("sueldo", "salario", "nomina")) for word in words):
+            return ISR_WAGES
+        if "1.25" in text or "resico" in words:
+            return ISR_RESICO
+        return ISR_FEES if "10" in text or any(word.startswith(("honorario", "arrenda")) for word in words) else None
+    if withheld and "iva" in words:
+        return VAT_WITHHELD
+    if "iva" in words and "pagado" in words and any(word.startswith("acre") for word in words):
+        return VAT_CREDIT
+    if "iva" in words and "cobrado" in words and any(word.startswith("traslad") for word in words):
+        return VAT_CHARGED
+    return None
+
+
+@dataclass(slots=True)
+class Movement:
+    account: str
+    name: str
+    day: date
+    policy: str
+    text: str
+    debit: Decimal
+    credit: Decimal
+
+
+@dataclass(slots=True)
+class Ledger:
+    """Saldos del mes por impuesto: abonos en pasivos, cargos en el IVA acreditable y sueldos netos."""
+
+    totals: dict[str, Decimal]
+    movements: dict[str, list[Movement]]
+
+
+def read_movements(path: Path | str) -> list[Movement]:
+    path = Path(path)
+    found: list[Movement] = []
+    recognized = False
+    for _, rows in _sheets(path):
+        columns = None
+        account = name = ""
+        for row in rows:
+            labels = [plain(cell) for cell in row]
+            if {"cuenta", "debe", "haber"} <= set(labels):
+                columns = labels.index("cuenta"), labels.index("nombre") if "nombre" in labels else 1, labels.index("debe"), labels.index("haber")
+                recognized = True
+                continue
+            if columns is None or not row:
+                continue
+            first, names, debit, credit = columns
+            cell = str(row[first]).strip()
+            if ACCOUNT.fullmatch(cell):
+                account, name = cell, str(row[names]).strip()
+                continue
+            day = _day(row[first])
+            if day is None or not account:
+                continue
+            texts = [str(value).strip() for value in row[first + 1:debit] if isinstance(value, str) and value.strip()]
+            found.append(Movement(account, name, day, texts[0] if texts else "", texts[-1] if len(texts) > 1 else "",
+                                  amount(row[debit]) or ZERO, amount(row[credit]) or ZERO))
+    if not recognized:
+        raise ValueError(f"{path.name} no es un reporte de «Mayores y auxiliares» de Microsip (faltan Cuenta, Debe y Haber).")
+    return found
+
+
+def read_ledger(paths: list[Path | str], month: str) -> Ledger:
+    """Junta los auxiliares. Una cuenta que viene en dos archivos se toma una sola vez."""
+
+    accounts: dict[str, list[Movement]] = {}
+    available: set[str] = set()
+    for path in paths:
+        movements = read_movements(path)
+        in_month = [item for item in movements if f"{item.day:%Y-%m}" == month]
+        by_account: dict[str, list[Movement]] = {}
+        for item in in_month:
+            by_account.setdefault(item.account, []).append(item)
+        for account, items in by_account.items():
+            if len(items) > len(accounts.get(account, [])):
+                accounts[account] = items
+        if in_month:
+            # La cuenta viene en el reporte aunque no tenga movimientos en el mes: vale cero.
+            available |= {kind for item in movements if (kind := account_kind(item.account, item.name))}
+    totals = {kind: ZERO for kind in available}
+    detail: dict[str, list[Movement]] = {}
+    for account, items in accounts.items():
+        kind = account_kind(account, items[0].name)
+        if kind is None:
+            continue
+        detail.setdefault(kind, []).extend(items)
+        for item in items:
+            totals[kind] += (item.debit - item.credit if kind == WAGES else item.debit if kind == VAT_CREDIT else item.credit)
+    return Ledger(totals, detail)
