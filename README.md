@@ -23,6 +23,7 @@ Secciones:
   y descarga sola cada pocos minutos.
 - **Reportes**: Excel de complementos de pago y de retenciones (PUE por emisión, PPD por pago),
   con el resumen mensual en pantalla.
+  También avisa de posibles facturas duplicadas entre proveedores (`docs/facturas-duplicadas.md`).
 - **DIOT**: validar lo pagado en el mes, comparativa contra el visor y archivo de la carga batch.
 - **Impuestos**: cédula para llenar la declaración de IVA, retenciones de IVA e ISR e ISR por sueldos,
   por fecha de pago, comparada con el visor de nóminas y los auxiliares de Microsip. Ya presentada,
