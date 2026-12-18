@@ -529,7 +529,12 @@ class DiotPage(QWidget):
             self.sheet, self._dirty = sheet, False
             self.filter.setCurrentText("Por validar" if sheet.pending else "Todas")
             self._show_rows()
-            if sheet.review:
+            self.status.setToolTip("\n".join(sheet.duplicates))
+            if sheet.duplicates:
+                self._say(
+                    f"{len(sheet.duplicates)} aviso(s) de posibles facturas duplicadas entre proveedores. "
+                    "Revíselos en «Reportes» antes de aplicar.", theme.RED)
+            elif sheet.review:
                 self._say(f"{len(sheet.review)} aviso(s) para revisar; están en el Excel exportado.", theme.AMBER)
             else:
                 self._say("", theme.MUTED)

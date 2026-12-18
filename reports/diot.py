@@ -586,6 +586,8 @@ class Worksheet:
     """Los XML del mes con el criterio del visor, para la comparativa."""
     received: dict[str, Cfdi] = field(default_factory=dict)
     """Todos los recibidos descargados, de cualquier mes."""
+    duplicates: list[str] = field(default_factory=list)
+    """Posibles facturas duplicadas entre proveedores que tocan este mes."""
 
     @property
     def pending(self) -> list[Entry]:
@@ -849,6 +851,10 @@ def prepare(base: Path | str, rfc: str, month: str, payments_file: Path | str | 
     sheet.received = cfdis
     if folder:
         apply_decisions(sheet, load_decisions(folder, month))
+    from reports import duplicates  # usa este módulo
+
+    bank = duplicates.read_bank(payments_file) if control is not None else None
+    sheet.duplicates = duplicates.worksheet_warnings(sheet, duplicates.find(cfdis, statuses, control, bank))
     return sheet
 
 
@@ -1067,9 +1073,11 @@ def write_excel(sheet: Worksheet, output: Path | str, rows: list[DiotRow] | None
             follow.append([row["estado"], row["proveedor"], row["rfc"], row["folio"], row["fecha"], month_label(row["mes"]), row["antecedente"]])
             follow.cell(follow.max_row, 1).fill = STATE_FILLS[True if row["recibido"] else None]
             follow.cell(follow.max_row, 5).number_format = "dd/mm/yyyy"
-    if sheet.review:
+    if sheet.review or sheet.duplicates:
         review = book.create_sheet("Revisar")
         _header(review, ["Folio", "Proveedor", "Qué revisar"], {1: 38, 2: 34, 3: 90})
+        for text in sheet.duplicates:
+            review.append(["", "", f"Posible factura duplicada: {text}"])
         for item in sheet.review:
             review.append(list(item))
 

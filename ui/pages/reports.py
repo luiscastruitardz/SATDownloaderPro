@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports import efos_69b, missing_xml, payroll_excel
+from reports import duplicates, efos_69b, missing_xml, payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
@@ -273,6 +273,20 @@ class ReportsPage(QWidget):
         self.efos.run.clicked.connect(self._efos)
         layout.addWidget(self.efos)
 
+        # Facturas duplicadas entre proveedores
+        self.duplicates = ReportCard(
+            "Posibles facturas duplicadas entre proveedores",
+            "Busca proveedores distintos con facturas vigentes por los mismos importes, facturas que son la "
+            "suma de varias de otro proveedor y complementos cuyo pago salió del banco a alguien más. Son "
+            "coincidencias para revisar antes de acreditar el IVA. Usa el control de pagos elegido en «DIOT».",
+            "Revisar y generar Excel",
+        )
+        self.duplicates.run.clicked.connect(self._duplicates)
+        self.duplicates_box = QVBoxLayout()
+        self.duplicates_box.setSpacing(6)
+        self.duplicates.body.addLayout(self.duplicates_box)
+        layout.addWidget(self.duplicates)
+
         # XML faltantes
         self.missing = ReportCard(
             "XML faltantes contra la metadata",
@@ -313,6 +327,7 @@ class ReportsPage(QWidget):
         self.payroll.run.setEnabled(enabled)
         self.missing.run.setEnabled(enabled)
         self.efos.run.setEnabled(enabled)
+        self.duplicates.run.setEnabled(enabled)
 
     # ------------------------------------------------------------------
 
@@ -428,6 +443,39 @@ class ReportsPage(QWidget):
             self.efos.finished(text, output, error=bool(serious))
 
         run_in_background(job, done, lambda message: self.efos.finished(self._error(message), error=True))
+
+    def _duplicates(self) -> None:
+        start, end = self.duplicates.period.period()
+        rfc, base = self.ctx.rfc, self.ctx.workspace.cfdi_folder
+        payments_file = str(self.ctx.workspace.read_config().get(f"diot_control_pagos_{rfc}", "") or "")
+        if payments_file and not Path(payments_file).exists():
+            self.duplicates.finished(f"No se encontró el control de pagos de la DIOT: {payments_file}", error=True)
+            return
+        output = reports_folder() / f"Posibles duplicadas {rfc} {_period_name(start, end)}.xlsx"
+        self.duplicates.working("Comparando facturas, complementos y pagos…")
+        self._clear(self.duplicates_box)
+
+        def job():
+            result = duplicates.check(base, rfc, start, end, payments_file or None)
+            duplicates.write_excel(result, start, end, output)
+            return result
+
+        def done(result) -> None:
+            groups = result.alerts
+            lines = [duplicates.group_text(kind, items) for kind, items in groups[:6]]
+            if len(groups) > 6:
+                lines.append(f"Y {len(groups) - 6} grupo(s) más en el Excel.")
+            for line in lines + result.notes:
+                label = QLabel(f"• {line}")
+                label.setWordWrap(True)
+                self.duplicates_box.addWidget(label)
+            text = (
+                f"{len(groups)} grupo(s) por revisar; una misma operación puede salir en varios." if groups
+                else f"Sin coincidencias en el periodo ({result.xml_count:,} XML recibidos leídos)."
+            )
+            self.duplicates.finished(text, output, error=bool(groups))
+
+        run_in_background(job, done, lambda message: self.duplicates.finished(self._error(message), error=True))
 
     def _missing(self) -> None:
         start, end = self.missing.period.period()
@@ -560,8 +608,12 @@ class ReportsPage(QWidget):
     # ------------------------------------------------------------------
 
     def _clear_summary(self) -> None:
-        while self.summary_box.count():
-            item = self.summary_box.takeAt(0)
+        self._clear(self.summary_box)
+
+    @staticmethod
+    def _clear(box: QVBoxLayout) -> None:
+        while box.count():
+            item = box.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
