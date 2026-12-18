@@ -33,9 +33,10 @@ from PySide6.QtWidgets import (
 )
 
 from models.enums import DownloadDirection
+from core.network_folder import describe
 from sat.portal_client import PortalClient
 from sat.portal_download import PortalSummary, download_period
-from sat.xml_organizer import XmlOrganizer
+from sat.xml_organizer import DIRECTION_FOLDER, XmlOrganizer, write_error
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.filters import FilterRow
@@ -123,6 +124,24 @@ class PortalPage(QWidget):
         self.session_label.setWordWrap(True)
         card.body.addWidget(self.session_label)
 
+        # En equipos de pólizas la CIEC la captura Luis una vez y queda oculta.
+        self.restricted = self.ctx.profile.restricted
+        saved_row = QHBoxLayout()
+        self.ciec_saved = QLabel("Contraseña CIEC guardada en esta computadora.")
+        self.ciec_saved.setStyleSheet(f"color: {theme.GREEN}; font-weight: 600;")
+        saved_row.addWidget(self.ciec_saved, 1)
+        self.change_ciec = QPushButton("Capturar otra CIEC")
+        self.change_ciec.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.change_ciec.clicked.connect(self._show_ciec_entry)
+        saved_row.addWidget(self.change_ciec)
+        self.ciec_saved_box = QWidget()
+        self.ciec_saved_box.setLayout(saved_row)
+        saved_row.setContentsMargins(0, 0, 0, 0)
+        card.body.addWidget(self.ciec_saved_box)
+
+        self.ciec_box = QWidget()
+        entry = QVBoxLayout(self.ciec_box)
+        entry.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         caption = QLabel("Contraseña CIEC")
         caption.setFixedWidth(120)
@@ -131,10 +150,16 @@ class PortalPage(QWidget):
         self.ciec.setEchoMode(QLineEdit.EchoMode.Password)
         self.ciec.textChanged.connect(self._update)
         row.addWidget(self.ciec, 1)
-        card.body.addLayout(row)
+        entry.addLayout(row)
 
         self.remember = QCheckBox("Recordarla en esta computadora (protegida con su usuario de Windows)")
-        card.body.addWidget(self.remember)
+        entry.addWidget(self.remember)
+        card.body.addWidget(self.ciec_box)
+        self._ciec_rfc = ""
+        self._entering_ciec = False
+        if self.restricted:
+            self.remember.setChecked(True)
+            self.remember.hide()
 
         self.captcha_image = QLabel("Presione «Mostrar captcha».")
         self.captcha_image.setObjectName("muted")
@@ -177,7 +202,13 @@ class PortalPage(QWidget):
         return card
 
     def _period_card(self) -> Card:
-        card = Card("Qué bajar", "Los XML se guardan en las mismas carpetas que WebService.")
+        hint = (
+            f"XML recibidos. Se guardan en {str(self.ctx.workspace.cfdi_folder / 'Recibidos').rstrip(chr(92))}; después "
+            "impórtelos en la app de pólizas con «Importar de la carpeta de descarga y actualizar»."
+            if self.ctx.profile.restricted
+            else "Los XML se guardan en las mismas carpetas que WebService."
+        )
+        card = Card("Qué bajar", hint)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -235,6 +266,13 @@ class PortalPage(QWidget):
         self.filters = FilterRow()
         self.filters.changed.connect(self._update)
         card.body.addWidget(self.filters)
+        if self.ctx.profile.restricted:
+            # Equipos de pólizas: solo XML recibidos.
+            self.issued.blockSignals(True)
+            self.issued.setChecked(False)
+            self.issued.blockSignals(False)
+            for widget in (self.received, self.issued, self.xml, self.metadata):
+                widget.hide()
 
         self.preview = QLabel()
         self.preview.setObjectName("muted")
@@ -309,17 +347,31 @@ class PortalPage(QWidget):
             self.client.logout()
             self.client = self.client_factory()
             self._clear_captcha("Cambió la empresa; presione «Mostrar captcha» para entrar.")
-        if not self.ciec.text() and self.ctx.rfc:
+        if self.ctx.rfc != self._ciec_rfc:
+            # Otra empresa: no debe quedar la CIEC de la anterior.
+            self._ciec_rfc = self.ctx.rfc
+            self._entering_ciec = False
+            self.ciec.clear()
+        if not self.ciec.text() and self.ctx.rfc and not self._entering_ciec:
             saved = self.ctx.workspace.credentials().ciec(self.ctx.rfc)
             if saved:
                 self.ciec.setText(saved)
                 self.remember.setChecked(True)
         self._update()
 
+    def _show_ciec_entry(self) -> None:
+        self._entering_ciec = True
+        self.ciec.clear()
+        self._update()
+        self.ciec.setFocus()
+
     def _update(self) -> None:
         logged = self.client.logged_in and self.client.rfc == self.ctx.rfc
         if not self.ctx.rfc:
-            self.session_label.setText("Primero agregue la empresa en «Empresas y e.firma».")
+            self.session_label.setText(
+                "No hay empresas configuradas en esta computadora." if self.restricted
+                else "Primero agregue la empresa en «Empresas y e.firma»."
+            )
             self.session_label.setStyleSheet(f"color: {theme.RED};")
         elif logged:
             self.session_label.setText(f"Sesión abierta en el portal como {self.ctx.rfc}.")
@@ -329,6 +381,10 @@ class PortalPage(QWidget):
             self.session_label.setStyleSheet(f"color: {theme.MUTED};")
 
         idle = not self._busy
+        has_saved = bool(self.ciec.text()) and not self._entering_ciec
+        self.ciec_saved_box.setVisible(self.restricted and has_saved)
+        self.ciec_box.setVisible(not (self.restricted and has_saved))
+        self.change_ciec.setEnabled(idle and not logged)
         self.ciec.setEnabled(idle and not logged)
         self.remember.setEnabled(idle and not logged)
         self.captcha.setEnabled(idle and not logged)
@@ -413,6 +469,7 @@ class PortalPage(QWidget):
 
         def done(_) -> None:
             credentials = self.ctx.workspace.credentials()
+            self._entering_ciec = False
             if remember:
                 credentials.save_ciec(rfc, ciec)
             else:
@@ -451,6 +508,25 @@ class PortalPage(QWidget):
         workspace = self.ctx.workspace
         client = self.client
         progress = self._progress
+        if not metadata:
+            message = self.ctx.folder_problem or ""
+            for direction in directions:
+                if message:
+                    break  # un solo intento: cada falla puede bloquear la cuenta de red
+                folder = workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc
+                error = write_error(folder)
+                if error is not None and getattr(error, "winerror", None) in (None, 5):
+                    message = (
+                        f"Esta computadora no tiene permiso para guardar en {folder}. "
+                        "Pida al administrador permiso de escritura en esa carpeta."
+                    )
+                elif error is not None:
+                    message = describe(error, folder)
+            if message:
+                message += " No se descargó nada."
+                self._log(message)
+                self.window.toast.show_message(message, "error")
+                return
         self._stop = False
         self._set_busy(True)
 

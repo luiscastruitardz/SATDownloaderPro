@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, Signal
 
+from core.network_folder import access_problem
 from core.workspace import Workspace
+from ui.widgets import run_in_background
 from ui.worker import DownloadWorker
 
 COMPANY_KEY = "empresa_actual"
@@ -28,6 +30,7 @@ class AppContext(QObject):
     status = Signal(str)
     notice = Signal(str, str)
     working = Signal(bool)
+    folder_checked = Signal()
 
     # Hacia el trabajador (se entregan en su hilo).
     _submit = Signal(str, object)
@@ -38,8 +41,17 @@ class AppContext(QObject):
     def __init__(self, workspace: Workspace, auto_process: bool = True, gateway_factory=None) -> None:
         super().__init__()
         self.workspace = workspace
+        self.profile = workspace.profile
+        if self.profile.restricted:
+            # Equipo de pólizas: las empresas del perfil, sin e.firma.
+            credentials = workspace.credentials()
+            for rfc, name in self.profile.companies:
+                credentials.add_company(rfc, name)
         self.store = workspace.open_store()
         self.rfc = self._initial_company()
+        self.folder_problem: str | None = None if self.profile.restricted else ""
+        """Carpeta de red: None sin revisar, vacío si está bien, o el motivo por el que no se puede usar."""
+        self._checking_folder = False
 
         self._thread = QThread()
         self._thread.setObjectName("sat-worker")
@@ -76,6 +88,25 @@ class AppContext(QObject):
             return preferred
         return saved[0] if saved else ""
 
+    def check_folder(self) -> None:
+        """Revisa una sola vez, en segundo plano, que se pueda entrar a la carpeta de red."""
+
+        if self._checking_folder:
+            return
+        self._checking_folder = True
+        self.folder_problem = None
+        folder = self.workspace.cfdi_folder / "Recibidos"
+
+        def done(problem: str) -> None:
+            self._checking_folder = False
+            self.folder_problem = problem
+            self.folder_checked.emit()
+
+        run_in_background(
+            lambda: access_problem(folder), done,
+            lambda message: done(f"No se puede entrar a la carpeta de red: {message}"),
+        )
+
     def set_company(self, rfc: str) -> None:
         if rfc == self.rfc:
             return
@@ -99,7 +130,9 @@ class AppContext(QObject):
         self._submit.emit(self.rfc, requests)
 
     def process_due(self) -> None:
-        if self.rfc:
+        # Las solicitudes de WebService necesitan la e.firma; los equipos de
+        # pólizas no la tienen ni hacen solicitudes.
+        if self.rfc and not self.profile.restricted:
             self._process.emit(self.rfc)
 
     def verify(self, request_id: str) -> None:

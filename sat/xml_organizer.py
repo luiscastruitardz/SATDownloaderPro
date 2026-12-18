@@ -172,6 +172,19 @@ def _write_new(target: Path, content: bytes) -> bool:
     return True
 
 
+def write_error(folder: Path) -> OSError | None:
+    """None si se puede crear un archivo en la carpeta; si no, el error (por ejemplo, red de solo lectura)."""
+
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=folder, suffix=".tmp")
+        os.close(handle)
+        Path(temporary).unlink()
+        return None
+    except OSError as error:
+        return error
+
+
 def metadata_excel_beside(target: Path) -> Path | None:
     """Excel de la metadata junto al .txt; si falla, el .txt queda igual."""
 

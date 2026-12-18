@@ -71,9 +71,12 @@ class CoverageTile(QPushButton):
     def _open(self) -> None:
         if self.folder is None:
             return
-        target = self.folder if self.folder.exists() else self.folder.parent
-        if target.exists():
-            os.startfile(str(target))  # noqa: S606 (abre el Explorador de Windows)
+        try:
+            target = self.folder if self.folder.exists() else self.folder.parent
+            if target.exists():
+                os.startfile(str(target))  # noqa: S606 (abre el Explorador de Windows)
+        except OSError:
+            pass  # carpeta de red sin acceso
 
 
 class CheckTile(QLabel):
@@ -137,7 +140,20 @@ class DashboardPage(QWidget):
             kpis.addWidget(card, 1)
         layout.addLayout(kpis)
 
-        layout.addWidget(self._coverage_card())
+        self.folder_card = Card("Carpeta de red")
+        self.folder_text = QLabel("")
+        self.folder_text.setWordWrap(True)
+        self.folder_retry = QPushButton("Reintentar")
+        self.folder_retry.clicked.connect(self._retry_folder)
+        line = QHBoxLayout()
+        line.addWidget(self.folder_text, 1)
+        line.addWidget(self.folder_retry)
+        self.folder_card.body.addLayout(line)
+        self.folder_card.hide()
+        layout.addWidget(self.folder_card)
+
+        self.coverage_card = self._coverage_card()
+        layout.addWidget(self.coverage_card)
 
         self.activity = Card("Actividad reciente", "Las últimas solicitudes al SAT de esta empresa.")
         self.activity_rows = QVBoxLayout()
@@ -146,6 +162,11 @@ class DashboardPage(QWidget):
         layout.addWidget(self.activity)
         layout.addStretch()
 
+        if ctx.profile.restricted:
+            # Equipo de pólizas: sin e.firma, WebService ni descarga automática.
+            for widget in (self.kpi_open, self.kpi_auto, self.kpi_fiel, self.activity):
+                widget.hide()
+
     # ------------------------------------------------------------------
 
     def _coverage_card(self) -> Card:
@@ -153,8 +174,8 @@ class DashboardPage(QWidget):
             "Cobertura",
             "XML guardados por mes en la carpeta de descargas. Los meses en gris no tienen "
             "XML; un borde ámbar indica una descarga en proceso. Clic en un mes para abrir su carpeta. "
-            "«Metadata vs XML» compara los CFDI vigentes de la metadata guardada (sin cancelados) "
-            "con los XML descargados.",
+            "«Metadata vs XML» (si hay metadata guardada) compara los CFDI vigentes de la metadata "
+            "(sin cancelados) con los XML descargados.",
         )
         self.coverage_title = card.head.itemAt(0).widget()
         self.year = QComboBox()
@@ -183,14 +204,16 @@ class DashboardPage(QWidget):
                 tile = CoverageTile()
                 self.grid.addWidget(tile, row, column + 1)
                 self.tiles[(side, column)] = tile
-        caption = QLabel("Metadata vs XML")
+        caption = self.check_caption = QLabel("Metadata vs XML")
         caption.setObjectName("muted")
         caption.setStyleSheet("font-weight: 600; padding-top: 6px;")
         self.grid.addWidget(caption, 3, 0, 1, 13)
+        self.check_names = []
         for row, side in enumerate(("Recibidos", "Emitidos"), start=4):
             name = QLabel(side)
             name.setFixedWidth(84)
             self.grid.addWidget(name, row, 0)
+            self.check_names.append(name)
             for column in range(12):
                 tile = CheckTile()
                 self.grid.addWidget(tile, row, column + 1)
@@ -214,6 +237,11 @@ class DashboardPage(QWidget):
         return card
 
     def _go_download(self) -> None:
+        if self.ctx.profile.restricted:
+            from ui.pages.portal import PortalPage
+
+            self.window.go_to(PortalPage)
+            return
         from ui.pages.downloads import DownloadsPage
 
         self.window.go_to(DownloadsPage)
@@ -234,6 +262,8 @@ class DashboardPage(QWidget):
         )
         self.header.subtitle.setText(subtitle[:1].upper() + subtitle[1:])
 
+        if not self._folder_ready():
+            return
         rfc = self.ctx.rfc
         base = self.ctx.workspace.cfdi_folder
         self._fill_years(base, rfc, now.date())
@@ -263,8 +293,28 @@ class DashboardPage(QWidget):
 
         self.open_requests = open_requests
         self._show_coverage()
-        self._fill_activity(requests[:6], now)
-        self._load_task_status()
+        if not self.ctx.profile.restricted:
+            self._fill_activity(requests[:6], now)
+            self._load_task_status()
+
+    def _retry_folder(self) -> None:
+        self.ctx.check_folder()
+        self._folder_ready()
+
+    def _folder_ready(self) -> bool:
+        """Sin acceso a la carpeta de red no se lee nada: cada intento fallido puede bloquear la cuenta."""
+
+        problem = self.ctx.folder_problem
+        if problem is None:
+            self.ctx.check_folder()
+        ready = problem == ""
+        self.folder_card.setVisible(not ready)
+        self.coverage_card.setVisible(ready)
+        self.kpi_month.setVisible(ready)
+        self.folder_retry.setVisible(bool(problem))
+        self.folder_text.setText(problem or "Revisando el acceso a la carpeta…")
+        self.folder_text.setStyleSheet(f"color: {theme.RED};" if problem else "")
+        return ready
 
     def _fill_years(self, base, rfc, today: date) -> None:
         chosen = self.year.currentData()
@@ -297,9 +347,19 @@ class DashboardPage(QWidget):
         self._load_checks(base, rfc, months)
 
     def _load_checks(self, base, rfc, months) -> None:
+        # Sin metadata guardada de la empresa (por ejemplo, en un equipo de
+        # pólizas que solo ve la carpeta de XML) no se muestran los renglones.
+        try:
+            has_metadata = bool(rfc) and any(
+                (base / folder / rfc).is_dir() for folder in ("RecibidosMetadata", "EmitidosMetadata")
+            )
+        except OSError:
+            has_metadata = False
+        for widget in (self.check_caption, *self.check_names, *self.checks.values()):
+            widget.setVisible(has_metadata)
         for tile in self.checks.values():
-            tile.set(None, loading=bool(rfc))
-        if not rfc:
+            tile.set(None, loading=has_metadata)
+        if not has_metadata:
             return
         key = (rfc, tuple(months))
         self._checks_key = key

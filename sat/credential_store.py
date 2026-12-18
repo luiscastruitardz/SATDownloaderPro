@@ -100,9 +100,13 @@ def unprotect(token: str) -> str:
 class SavedFiel:
     rfc: str
     name: str
-    cer: Path
-    key: Path
+    cer: Path | None
+    key: Path | None
     valid_until: str
+
+    @property
+    def has_fiel(self) -> bool:
+        return self.cer is not None and self.key is not None
 
 
 class CredentialStore:
@@ -144,6 +148,15 @@ class CredentialStore:
         self._write(data)
 
         return self._saved(fiel.rfc, data[fiel.rfc])
+
+    def add_company(self, rfc: str, name: str) -> None:
+        """Empresa sin e.firma (equipos de pólizas): solo para guardar su CIEC."""
+
+        data = self._read()
+        item = data.setdefault(rfc.upper(), {})
+        if name and not item.get("nombre"):
+            item["nombre"] = name
+        self._write(data)
 
     def list(self) -> list[SavedFiel]:
         return [self._saved(rfc, item) for rfc, item in sorted(self._read().items())]
@@ -195,6 +208,9 @@ class CredentialStore:
                 "Guárdela con: python scripts/descarga.py guardar-efirma"
             )
 
+        if not item.get("cer") or not item.get("key") or not item.get("password"):
+            raise CredentialError(f"{rfc} no tiene e.firma guardada en esta computadora.")
+
         try:
             return Fiel.from_files(item["cer"], item["key"], unprotect(item["password"]))
         except FileNotFoundError as error:
@@ -207,7 +223,7 @@ class CredentialStore:
         return SavedFiel(
             rfc=rfc,
             name=item.get("nombre", ""),
-            cer=Path(item["cer"]),
-            key=Path(item["key"]),
+            cer=Path(item["cer"]) if item.get("cer") else None,
+            key=Path(item["key"]) if item.get("key") else None,
             valid_until=item.get("vigencia", ""),
         )
