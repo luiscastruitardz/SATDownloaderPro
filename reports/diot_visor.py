@@ -189,6 +189,7 @@ def _sum(items) -> dict[str, Decimal]:
     return totals
 
 
+BY_RULE = "IMSS e Infonavit: no entran en la DIOT"
 OTHER_MONTH = "PUE del mes que no entra: no tiene pago en este mes"
 MARKED_NO = "PUE del mes marcada «No entra»"
 PUE_PENDING = "PUE del mes por validar"
@@ -199,7 +200,7 @@ PPD_OTHER = "PPD que entra sin complemento con pago en este mes"
 PPD_MISSING = "PPD pagada sin complemento"
 DIFFERENT = "Mismo CFDI con importe distinto"
 CREDITS = "Notas de crédito (el visor de ingresos no las resta)"
-CAUSES = (OTHER_MONTH, MARKED_NO, PUE_PENDING, PUE_EARLIER, COMPLEMENT_OUT, COMPLEMENT_PENDING,
+CAUSES = (BY_RULE, OTHER_MONTH, MARKED_NO, PUE_PENDING, PUE_EARLIER, COMPLEMENT_OUT, COMPLEMENT_PENDING,
           PPD_OTHER, PPD_MISSING, DIFFERENT, CREDITS)
 
 
@@ -210,6 +211,8 @@ def _cause(kind: str, in_xml: bool, entries: list[diot.Entry]) -> str:
         return CREDITS
     if in_xml and included:
         return DIFFERENT
+    if in_xml and entries and entries[0].cfdi.issuer in diot.EXCLUDED:
+        return BY_RULE
     if kind == PUE:
         if not in_xml:
             return PUE_EARLIER

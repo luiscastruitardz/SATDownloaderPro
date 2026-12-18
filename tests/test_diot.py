@@ -177,6 +177,23 @@ class DiotTests(unittest.TestCase):
         self.assertIn("noviembre 2026", late.reason)
         self.assertTrue(december.follow_up[0]["recibido"])
 
+    def test_imss_and_infonavit_do_not_enter(self):
+        entries = []
+        for uuid, rfc in ((U[1], "IMS421231I45"), (U[2], "INF7205011ZA"), (U[3], "OTR010101AAA")):
+            path = self.base / f"{uuid}.xml"
+            path.write_text(invoice(uuid, rfc, "2026-11-24"), encoding="utf-8")
+            entries.append(diot.read_cfdi(path, RFC))
+        cfdis = {cfdi.uuid: cfdi for cfdi in entries}
+        for control in (None, {}):  # con y sin control de pagos
+            sheet = diot.build(cfdis, RFC, "2026-11", control=control)
+            states = {entry.invoice: entry.enters for entry in sheet.entries}
+            self.assertEqual((states[U[1]], states[U[2]]), (False, False))
+            self.assertIsNot(states[U[3]], False)
+        # Guardada sin decidir: sigue la regla. Marcada «Sí» por el usuario: se respeta.
+        diot.apply_decisions(sheet, {f"PUE:{U[1]}": {"entra": None, "antecedente": "nota"}, f"PUE:{U[2]}": {"entra": True}})
+        states = {entry.invoice: (entry.enters, entry.note) for entry in sheet.entries}
+        self.assertEqual((states[U[1]], states[U[2]]), ((False, "nota"), (True, "")))
+
     def test_not_declared_twice(self):
         store = self.base / "DIOT"
         diot.save_declared(self.build(), store)
