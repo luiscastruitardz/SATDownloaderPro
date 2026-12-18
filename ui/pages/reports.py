@@ -305,7 +305,8 @@ class ReportsPage(QWidget):
         layout.addStretch()
 
     def refresh(self) -> None:
-        enabled = bool(self.ctx.rfc)
+        # Sin acceso a la carpeta de red no se lee nada (el Panel dice por qué).
+        enabled = bool(self.ctx.rfc) and self.ctx.folder_problem == ""
         self.payments.run.setEnabled(enabled)
         self.withholdings.run.setEnabled(enabled)
         self.metadata.run.setEnabled(enabled)

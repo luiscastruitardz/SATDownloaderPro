@@ -71,9 +71,12 @@ class CoverageTile(QPushButton):
     def _open(self) -> None:
         if self.folder is None:
             return
-        target = self.folder if self.folder.exists() else self.folder.parent
-        if target.exists():
-            os.startfile(str(target))  # noqa: S606 (abre el Explorador de Windows)
+        try:
+            target = self.folder if self.folder.exists() else self.folder.parent
+            if target.exists():
+                os.startfile(str(target))  # noqa: S606 (abre el Explorador de Windows)
+        except OSError:
+            pass  # carpeta de red sin acceso
 
 
 class CheckTile(QLabel):
@@ -137,7 +140,20 @@ class DashboardPage(QWidget):
             kpis.addWidget(card, 1)
         layout.addLayout(kpis)
 
-        layout.addWidget(self._coverage_card())
+        self.folder_card = Card("Carpeta de red")
+        self.folder_text = QLabel("")
+        self.folder_text.setWordWrap(True)
+        self.folder_retry = QPushButton("Reintentar")
+        self.folder_retry.clicked.connect(self._retry_folder)
+        line = QHBoxLayout()
+        line.addWidget(self.folder_text, 1)
+        line.addWidget(self.folder_retry)
+        self.folder_card.body.addLayout(line)
+        self.folder_card.hide()
+        layout.addWidget(self.folder_card)
+
+        self.coverage_card = self._coverage_card()
+        layout.addWidget(self.coverage_card)
 
         self.activity = Card("Actividad reciente", "Las últimas solicitudes al SAT de esta empresa.")
         self.activity_rows = QVBoxLayout()
@@ -246,6 +262,8 @@ class DashboardPage(QWidget):
         )
         self.header.subtitle.setText(subtitle[:1].upper() + subtitle[1:])
 
+        if not self._folder_ready():
+            return
         rfc = self.ctx.rfc
         base = self.ctx.workspace.cfdi_folder
         self._fill_years(base, rfc, now.date())
@@ -278,6 +296,25 @@ class DashboardPage(QWidget):
         if not self.ctx.profile.restricted:
             self._fill_activity(requests[:6], now)
             self._load_task_status()
+
+    def _retry_folder(self) -> None:
+        self.ctx.check_folder()
+        self._folder_ready()
+
+    def _folder_ready(self) -> bool:
+        """Sin acceso a la carpeta de red no se lee nada: cada intento fallido puede bloquear la cuenta."""
+
+        problem = self.ctx.folder_problem
+        if problem is None:
+            self.ctx.check_folder()
+        ready = problem == ""
+        self.folder_card.setVisible(not ready)
+        self.coverage_card.setVisible(ready)
+        self.kpi_month.setVisible(ready)
+        self.folder_retry.setVisible(bool(problem))
+        self.folder_text.setText(problem or "Revisando el acceso a la carpeta…")
+        self.folder_text.setStyleSheet(f"color: {theme.RED};" if problem else "")
+        return ready
 
     def _fill_years(self, base, rfc, today: date) -> None:
         chosen = self.year.currentData()
@@ -312,9 +349,12 @@ class DashboardPage(QWidget):
     def _load_checks(self, base, rfc, months) -> None:
         # Sin metadata guardada de la empresa (por ejemplo, en un equipo de
         # pólizas que solo ve la carpeta de XML) no se muestran los renglones.
-        has_metadata = bool(rfc) and any(
-            (base / folder / rfc).is_dir() for folder in ("RecibidosMetadata", "EmitidosMetadata")
-        )
+        try:
+            has_metadata = bool(rfc) and any(
+                (base / folder / rfc).is_dir() for folder in ("RecibidosMetadata", "EmitidosMetadata")
+            )
+        except OSError:
+            has_metadata = False
         for widget in (self.check_caption, *self.check_names, *self.checks.values()):
             widget.setVisible(has_metadata)
         for tile in self.checks.values():

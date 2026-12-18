@@ -172,17 +172,17 @@ def _write_new(target: Path, content: bytes) -> bool:
     return True
 
 
-def can_write(folder: Path) -> bool:
-    """¿Se puede crear un archivo en la carpeta? (por ejemplo, una carpeta de red de solo lectura)."""
+def write_error(folder: Path) -> OSError | None:
+    """None si se puede crear un archivo en la carpeta; si no, el error (por ejemplo, red de solo lectura)."""
 
     try:
         folder.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=folder, suffix=".tmp")
         os.close(handle)
         Path(temporary).unlink()
-        return True
-    except OSError:
-        return False
+        return None
+    except OSError as error:
+        return error
 
 
 def metadata_excel_beside(target: Path) -> Path | None:

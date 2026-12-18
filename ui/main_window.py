@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
         ctx.working.connect(self._set_working)
         ctx.company_changed.connect(self._company_changed)
         ctx.data_changed.connect(self._refresh_visible)
+        ctx.folder_checked.connect(self._refresh_visible)
 
         self._fill_companies()
         self.go(0)

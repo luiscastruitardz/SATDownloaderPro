@@ -33,9 +33,10 @@ from PySide6.QtWidgets import (
 )
 
 from models.enums import DownloadDirection
+from core.network_folder import describe
 from sat.portal_client import PortalClient
 from sat.portal_download import PortalSummary, download_period
-from sat.xml_organizer import DIRECTION_FOLDER, XmlOrganizer, can_write
+from sat.xml_organizer import DIRECTION_FOLDER, XmlOrganizer, write_error
 from ui import logic, theme
 from ui.date_field import DateField
 from ui.filters import FilterRow
@@ -508,17 +509,21 @@ class PortalPage(QWidget):
         client = self.client
         progress = self._progress
         if not metadata:
-            blocked = [
-                workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc
-                for direction in directions
-                if not can_write(workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc)
-            ]
-            if blocked:
-                folder = str(blocked[0]).rstrip("\\")
-                message = (
-                    f"Esta computadora no tiene permiso para guardar en {folder}. "
-                    "Pida al administrador permiso de escritura en esa carpeta; no se descargó nada."
-                )
+            message = self.ctx.folder_problem or ""
+            for direction in directions:
+                if message:
+                    break  # un solo intento: cada falla puede bloquear la cuenta de red
+                folder = workspace.cfdi_folder / DIRECTION_FOLDER[direction] / rfc
+                error = write_error(folder)
+                if error is not None and getattr(error, "winerror", None) in (None, 5):
+                    message = (
+                        f"Esta computadora no tiene permiso para guardar en {folder}. "
+                        "Pida al administrador permiso de escritura en esa carpeta."
+                    )
+                elif error is not None:
+                    message = describe(error, folder)
+            if message:
+                message += " No se descargó nada."
                 self._log(message)
                 self.window.toast.show_message(message, "error")
                 return
