@@ -17,6 +17,7 @@ Descripción:
          pagó sin complemento, queda por validar y con seguimiento.
        - Notas de crédito: devoluciones, por su fecha.
        - Lo que ya se declaró en otro mes no se vuelve a proponer.
+       - IMSS e Infonavit no entran (regla del contador).
        Los pagos salen de un Excel con UUID, Fecha Pago y Fecha CP (hoja
        «CFDI Microsip» del Excel de Bancos) o de la cédula de impuestos
        (hojas «MM Recibidas»).
@@ -50,6 +51,8 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 FOREIGN_RFC = "XEXX010101000"
 GLOBAL_RFC = "XAXX010101000"
+EXCLUDED = {"IMS421231I45": "IMSS", "INF7205011ZA": "Infonavit"}
+"""Por regla no entran en la DIOT; si hiciera falta, se pueden marcar «Sí entra»."""
 MONTHS = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
           "septiembre", "octubre", "noviembre", "diciembre")
 
@@ -742,6 +745,8 @@ def build(
 
     for entry in sheet.entries:
         _check_declared(entry, declared, month)
+        if entry.cfdi.issuer in EXCLUDED:
+            entry.default, entry.reason = False, f"Regla: {EXCLUDED[entry.cfdi.issuer]} no entra en la DIOT."
         for note in entry.cfdi.notes:
             sheet.review.append((entry.cfdi.uuid, entry.cfdi.issuer_name, note))
         if entry.cfdi.issuer == FOREIGN_RFC:
@@ -863,7 +868,8 @@ def apply_decisions(sheet: Worksheet, decisions: dict[str, dict]) -> None:
     for entry in sheet.entries:
         saved = decisions.get(entry.key)
         if saved is not None:
-            entry.enters = saved.get("entra", entry.default)
+            # «Sin decidir» guardado solo trae antecedente: manda la propuesta actual.
+            entry.enters = entry.default if saved.get("entra") is None else saved["entra"]
             entry.note = saved.get("antecedente", "")
 
 
