@@ -534,6 +534,17 @@ class Entry:
 
 
 @dataclass(slots=True)
+class SourceLine:
+    """Un CFDI vigente como lo suma el visor del SAT: PUE por su fecha, complementos por fecha de pago."""
+
+    kind: str
+    cfdi: Cfdi
+    invoice: str
+    paid: date | None
+    amounts: dict[str, Decimal]
+
+
+@dataclass(slots=True)
 class Worksheet:
     rfc: str
     month: str
@@ -546,6 +557,8 @@ class Worksheet:
     metadata_rows: int = 0
     follow_up: list[dict] = field(default_factory=list)
     """PPD declaradas sin complemento: proveedor, folio, mes y estado."""
+    sources: list[SourceLine] = field(default_factory=list)
+    """Los XML del mes con el criterio del visor, para la comparativa."""
 
     @property
     def pending(self) -> list[Entry]:
@@ -587,6 +600,26 @@ def _complements(cfdis: dict[str, Cfdi], cancelled) -> dict[str, list[tuple[Cfdi
             for payment in cfdi.payments:
                 found[payment.document].append((cfdi, payment))
     return found
+
+
+def source_lines(cfdis: dict[str, Cfdi], month: str, cancelled) -> list[SourceLine]:
+    lines = []
+    for cfdi in cfdis.values():
+        if cancelled(cfdi.uuid):
+            continue
+        if cfdi.kind == "I" and cfdi.method == "PUE" and _month_key(cfdi.issued) == month:
+            lines.append(SourceLine(PUE, cfdi, cfdi.uuid, None, cfdi.amounts))
+        elif cfdi.kind == "P":
+            for payment in cfdi.payments:
+                if _month_key(payment.paid) != month:
+                    continue
+                amounts = payment.amounts
+                if amounts is None:
+                    invoice = cfdis.get(payment.document)
+                    share = payment.paid_amount / invoice.total if invoice and invoice.total else ZERO
+                    amounts = _scaled(invoice.amounts, share) if invoice else _empty()
+                lines.append(SourceLine(PPD, cfdi, payment.document, payment.paid, amounts))
+    return lines
 
 
 def build(
@@ -716,6 +749,7 @@ def build(
         entry.enters = entry.default
     sheet.entries.sort(key=lambda entry: (entry.enters is not None, entry.cfdi.issuer_name, entry.cfdi.issued or date.min))
     sheet.follow_up = follow_up(cfdis, complements, declared)
+    sheet.sources = source_lines(cfdis, month, cancelled)
     return sheet
 
 
