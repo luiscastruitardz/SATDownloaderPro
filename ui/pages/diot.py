@@ -14,6 +14,8 @@ Descripción:
     2. Generar DIOT: solo si no queda nada por validar ni cambios sin
        aplicar. Muestra una vista previa y al confirmar crea el .txt de la
        carga batch y el Excel del papel de trabajo.
+
+    «Comparativa» muestra lo aplicado contra el visor de CFDI del SAT.
 ===============================================================================
 """
 
@@ -40,11 +42,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from reports import diot
+from reports import diot, diot_visor
 from ui import theme
 from ui.widgets import Card, PageHeader, run_in_background
 
@@ -194,6 +197,101 @@ class PreviewDialog(QDialog):
         layout.addLayout(buttons)
 
 
+class ComparisonDialog(QDialog):
+    """La DIOT del mes contra el visor del SAT, con la explicación de la diferencia."""
+
+    def __init__(self, comparison: diot_visor.Comparison, pending: int, save, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Comparativa contra el visor · {diot.month_label(comparison.month)}")
+        self.resize(1240, 760)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+        title = QLabel(f"DIOT contra visor · {diot.month_label(comparison.month)} · {comparison.rfc}")
+        title.setObjectName("cardTitle")
+        layout.addWidget(title)
+        hint = QLabel(
+            f"Visor: hoja «{comparison.visor_sheet}» de {comparison.visor_file}. El visor suma las PUE por fecha de "
+            "factura y los complementos por fecha de pago; la DIOT lleva lo pagado en el mes."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("cardHint")
+        layout.addWidget(hint)
+        if pending:
+            note = QLabel(f"Faltan {pending} por validar: la columna DIOT todavía no las incluye.")
+            note.setStyleSheet(f"color: {theme.AMBER};")
+            layout.addWidget(note)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._lines(comparison), "Comparativa")
+        self.tabs.addTab(self._bridge(comparison), "Del visor a la DIOT")
+        self.tabs.addTab(self._differences(comparison), f"Facturas que difieren ({len(comparison.differences)})")
+        layout.addWidget(self.tabs, 1)
+
+        buttons = QHBoxLayout()
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.export = QPushButton("Exportar Excel")
+        self.export.clicked.connect(lambda: save(self))
+        close = QPushButton("Cerrar")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(self.status, 1)
+        buttons.addWidget(self.export)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+    @staticmethod
+    def _fill(table: QTableWidget, rows: list[tuple], bold: set[int], differences: tuple[int, ...] = ()) -> QTableWidget:
+        table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            for column, value in enumerate(row):
+                if isinstance(value, Decimal):
+                    text = money(value)
+                elif isinstance(value, date):
+                    text = f"{value:%d/%m/%Y}"
+                else:
+                    text = "" if value is None else str(value)
+                item = _item(text, isinstance(value, (Decimal, int)))
+                item.setToolTip(text)
+                if index in bold:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                if column in differences and isinstance(value, (Decimal, int)):
+                    close = abs(value) <= diot_visor.TOLERANCE if isinstance(value, Decimal) else value == 0
+                    item.setForeground(QBrush(QColor(theme.GREEN if close else theme.RED)))
+                table.setItem(index, column, item)
+        return table
+
+    def _lines(self, comparison: diot_visor.Comparison) -> QTableWidget:
+        table = _table(("Grupo", "Concepto", "Visor", "XML descargados", "XML − Visor", "DIOT", "DIOT − Visor"), (0,))
+        rows, bold = [], set()
+        for index, line in enumerate(comparison.lines):
+            if line.diot is None:  # número de CFDI
+                rows.append((line.group, line.concept, int(line.visor), int(line.xml), int(line.xml - line.visor), "", ""))
+            else:
+                rows.append((line.group, line.concept, line.visor, line.xml, line.xml - line.visor, line.diot, line.diot - line.visor))
+            if line.group == "Total":
+                bold.add(index)
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        return self._fill(table, rows, bold, (4, 6))
+
+    def _bridge(self, comparison: diot_visor.Comparison) -> QTableWidget:
+        table = _table(("Concepto", "Facturas", "Valor sin IVA", "IVA"), (0,))
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        bold = {index for index, row in enumerate(comparison.bridge) if row[0].startswith(diot_visor.TOTAL_ROWS)}
+        return self._fill(table, comparison.bridge, bold)
+
+    def _differences(self, comparison: diot_visor.Comparison) -> QTableWidget:
+        table = _table(("Causa", "Proveedor", "RFC", "Fecha", "Pago", "Valor sin IVA", "IVA", "Motivo y antecedente",
+                        "Folio factura"), (0, 1, 7))
+        table.setColumnWidth(0, 330)
+        rows = [(item.cause, item.supplier, item.rfc, item.issued, item.paid, item.value, item.vat, item.detail, item.invoice)
+                for item in comparison.differences]
+        return self._fill(table, rows, set())
+
+
 class DiotPage(QWidget):
     def __init__(self, ctx, window) -> None:
         super().__init__()
@@ -311,14 +409,17 @@ class DiotPage(QWidget):
         self.export = QPushButton("Exportar Excel")
         self.export.setToolTip("Papel de trabajo del mes, para revisar fuera de la app.")
         self.apply = QPushButton("Aplicar")
+        self.compare = QPushButton("Comparativa")
+        self.compare.setToolTip("Lo aplicado contra los datos del visor de CFDI del SAT.")
         self.generate = QPushButton("Generar DIOT")
         self.generate.setObjectName("primary")
         self.open_folder.clicked.connect(self._open_folder)
         self.export.clicked.connect(self._export)
         self.apply.clicked.connect(self._apply)
+        self.compare.clicked.connect(lambda: self._compare())
         self.generate.clicked.connect(self._generate)
         actions.addWidget(self.status, 1)
-        for button in (self.open_folder, self.export, self.apply, self.generate):
+        for button in (self.open_folder, self.export, self.apply, self.compare, self.generate):
             actions.addWidget(button)
         card.body.addLayout(actions)
         return card
@@ -491,7 +592,8 @@ class DiotPage(QWidget):
     def _show_summary(self) -> None:
         sheet = self.sheet
         ready = sheet is not None
-        for widget in (self.filter, self.method, self.select_all, self.note, self.yes, self.no, self.export, self.apply, self.generate):
+        for widget in (self.filter, self.method, self.select_all, self.note, self.yes, self.no, self.export, self.apply,
+                       self.compare, self.generate):
             widget.setEnabled(ready)
         if not ready:
             self.summary.setText("Elija el mes y presione «Cargar facturas»." if self.ctx.rfc else "Agregue una empresa.")
@@ -596,6 +698,91 @@ class DiotPage(QWidget):
             self._say(f"Decisiones guardadas. Faltan {pending} por validar.", theme.AMBER)
         else:
             self._say("Decisiones guardadas. Ya puede generar la DIOT.", theme.GREEN)
+
+    def _compare(self, visor_file: str = "") -> None:
+        """Busca el visor en el control de pagos o en el archivo elegido antes; si no está, lo pide."""
+
+        sheet = self.sheet
+        if sheet is None:
+            return
+        if self._dirty:
+            self._say("Hay cambios sin aplicar: presione Aplicar y después Comparativa.", theme.AMBER)
+            return
+        key = f"diot_visor_{sheet.rfc}"
+        saved = str(self.ctx.workspace.read_config().get(key, "") or "")
+        options = [visor_file] if visor_file else [
+            name for name in dict.fromkeys((self._file_path(), saved)) if name and Path(name).exists()
+        ]
+        self.compare.setEnabled(False)
+        self._say("Leyendo el visor…", theme.MUTED)
+
+        def work():
+            problem = ""
+            for name in options:
+                try:
+                    visor = diot_visor.read_visor(name, sheet.month)
+                except ValueError as error:
+                    problem = str(error)
+                    continue
+                if visor is not None:
+                    return name, visor, ""
+            return "", None, problem
+
+        def done(result) -> None:
+            self.compare.setEnabled(self.sheet is not None)
+            if self.sheet is not sheet:
+                return  # cambió de mes o de empresa mientras se leía
+            name, visor, problem = result
+            if visor is None:
+                self._ask_visor(visor_file, problem)
+                return
+            if self._dirty:
+                self._say("Hay cambios sin aplicar: presione Aplicar y después Comparativa.", theme.AMBER)
+                return
+            if visor_file:
+                config = self.ctx.workspace.read_config()
+                config[key] = visor_file
+                self.ctx.workspace.write_config(config)
+            self._say("", theme.MUTED)
+            comparison = diot_visor.compare(sheet, visor, name)
+            ComparisonDialog(
+                comparison, len(sheet.pending), lambda dialog: self._export_comparison(comparison, dialog), self.window
+            ).exec()
+
+        def failed(message: str) -> None:
+            self.compare.setEnabled(self.sheet is not None)
+            self._say(f"No se pudo leer el visor: {message}", theme.RED)
+
+        run_in_background(work, done, failed)
+
+    def _ask_visor(self, tried: str, problem: str) -> None:
+        if tried:
+            problem = problem or (
+                f"{Path(tried).name} no tiene las tablas «Suma de facturas vigentes recibidas tipo ingreso pue» y «… comp pago»."
+            )
+            self._say(problem, theme.AMBER)
+            QMessageBox.warning(self, "Visor", problem)
+            return
+        self._say(problem or "No se encontraron las tablas del visor: elija el Excel que las tiene.", theme.AMBER)
+        current = self._file_path()
+        start = str(Path(current).parent) if current else str(Path.home() / "Documents")
+        chosen, _ = QFileDialog.getOpenFileName(self, "Excel con los datos del visor", start, "Excel (*.xlsx *.xlsm)")
+        if chosen:
+            self._compare(chosen)
+
+    @staticmethod
+    def _export_comparison(comparison: diot_visor.Comparison, dialog: ComparisonDialog) -> None:
+        name = f"Comparativa DIOT contra visor {comparison.rfc} {comparison.month}.xlsx"
+        output = diot_folder(comparison.rfc) / comparison.month / name
+        try:
+            diot_visor.write_excel(comparison, output)
+        except OSError as error:
+            dialog.status.setStyleSheet(f"color: {theme.RED};")
+            dialog.status.setText(f"No se pudo guardar (¿está abierto el Excel?): {error}")
+            return
+        dialog.status.setStyleSheet(f"color: {theme.GREEN};")
+        dialog.status.setText(f"Excel guardado: {output.name}")
+        os.startfile(str(output))  # noqa: S606
 
     def _generate(self) -> None:
         reason = self._blocked()
