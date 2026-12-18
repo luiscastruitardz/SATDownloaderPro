@@ -227,6 +227,8 @@ class Cfdi:
     operation: str
     payments: list[Payment] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    folio: str = ""
+    """Serie y folio internos."""
 
 
 def _operation(root, issuer, amounts) -> str:
@@ -238,8 +240,8 @@ def _operation(root, issuer, amounts) -> str:
     return "03"
 
 
-def read_cfdi(path: Path, rfc: str) -> Cfdi | None:
-    """Factura, nota de crédito o complemento recibido por la empresa; None si no aplica."""
+def read_root(path: Path):
+    """Raíz del CFDI, o None si el archivo no es un CFDI legible."""
 
     try:
         content = path.read_bytes()
@@ -248,19 +250,38 @@ def read_cfdi(path: Path, rfc: str) -> Cfdi | None:
         root = etree.fromstring(content, _PARSER)
     except (OSError, etree.XMLSyntaxError, ValueError):
         return None
-    if _local(root) != "Comprobante":
-        return None
+    return root if _local(root) == "Comprobante" else None
+
+
+def stamp_uuid(root) -> str:
+    stamp = next((node for node in root.iter() if _local(node) == "TimbreFiscalDigital"), None)
+    return (stamp.get("UUID", "") if stamp is not None else "").upper()
+
+
+def read_cfdi(path: Path, rfc: str) -> Cfdi | None:
+    """Factura, nota de crédito o complemento recibido por la empresa; None si no aplica."""
+
+    root = read_root(path)
+    return None if root is None else parse_cfdi(root, path, rfc)
+
+
+def parse_cfdi(root, path: Path, rfc: str, issued: bool = False) -> Cfdi | None:
+    """
+    Datos de un CFDI de la empresa. «issuer» es la contraparte: el proveedor
+    en los recibidos y, con issued=True, el cliente en los emitidos.
+    """
+
     kind = root.get("TipoDeComprobante", "").upper()
     if kind not in ("I", "E", "P"):
         return None
-    receiver = _child(root, "Receptor")
-    if receiver is None or receiver.get("Rfc", "").upper() != rfc:
+    company, issuer = _child(root, "Receptor"), _child(root, "Emisor")
+    if issued:
+        company, issuer = issuer, company
+    if company is None or company.get("Rfc", "").upper() != rfc:
         return None
-    stamp = next((node for node in root.iter() if _local(node) == "TimbreFiscalDigital"), None)
-    uuid = (stamp.get("UUID", "") if stamp is not None else "").upper()
+    uuid = stamp_uuid(root)
     if not uuid:
         return None
-    issuer = _child(root, "Emisor")
     rate = _dec(root.get("TipoCambio")) or ONE
     amounts = _empty()
     notes: list[str] = []
@@ -295,6 +316,7 @@ def read_cfdi(path: Path, rfc: str) -> Cfdi | None:
         regime=issuer.get("RegimenFiscal", "") if issuer is not None else "",
         total=_dec(root.get("Total")) * rate, amounts=amounts,
         operation=_operation(root, issuer if issuer is not None else root, amounts), notes=notes,
+        folio=root.get("Serie", "") + root.get("Folio", ""),
     )
     if kind == "P":
         cfdi.payments = _payments(root, label, notes)
@@ -562,6 +584,8 @@ class Worksheet:
     """PPD declaradas sin complemento: proveedor, folio, mes y estado."""
     sources: list[SourceLine] = field(default_factory=list)
     """Los XML del mes con el criterio del visor, para la comparativa."""
+    received: dict[str, Cfdi] = field(default_factory=dict)
+    """Todos los recibidos descargados, de cualquier mes."""
 
     @property
     def pending(self) -> list[Entry]:
@@ -822,6 +846,7 @@ def prepare(base: Path | str, rfc: str, month: str, payments_file: Path | str | 
     declared = load_declared(folder) if folder else {}
     sheet = build(cfdis, rfc, month, statuses, cedula, control, declared)
     sheet.xml_count = xml_count
+    sheet.received = cfdis
     if folder:
         apply_decisions(sheet, load_decisions(folder, month))
     return sheet
