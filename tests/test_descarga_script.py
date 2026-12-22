@@ -10,7 +10,7 @@ import io
 import itertools
 import sys
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -245,6 +245,34 @@ class TestDescargaProgramada(TestDescargaScript):
                 (RFC,),
             ).fetchall()
         self.assertEqual([tuple(row) for row in rows], [("Completa", 2, 0), ("Completa", 0, 2)])
+
+    def test_the_turn_is_free_while_waiting_for_the_sat(self) -> None:
+        self.save_fiel()
+        self.run_script("programar")
+        during_sleep = []
+        self.script.clock.sleep.side_effect = lambda _: during_sleep.append(
+            self.script.LOCK_FILE.exists()
+        )
+        flow = mock.Mock()
+        flow.process_due.return_value = []
+        flow.next_due_at.side_effect = [datetime.now() + timedelta(hours=1), None]
+
+        self.script._wait([flow], quiet=True)
+
+        self.assertEqual(during_sleep, [False])
+
+    def test_the_run_waits_if_the_window_has_the_turn(self) -> None:
+        window = self.script._Lock()
+        window.__enter__()
+        self.script.clock.sleep.side_effect = lambda _: window.__exit__()
+        flow = mock.Mock()
+        flow.process_due.return_value = []
+        flow.next_due_at.return_value = None
+
+        self.script._wait([flow], quiet=True)
+
+        flow.process_due.assert_called_once()
+        self.assertFalse(self.script.LOCK_FILE.exists())
 
     def test_programar_uses_every_saved_company_by_default(self) -> None:
         self.save_fiel()

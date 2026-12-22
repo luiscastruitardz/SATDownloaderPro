@@ -29,7 +29,7 @@ import io
 import json
 import sys
 import time as clock
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -100,6 +100,29 @@ def _Lock():
 
 # Nunca esperar más de esto entre dos consultas al SAT.
 MAX_SLEEP_SECONDS = 60 * 60
+
+# Si la ventana está usando el SAT, se espera un poco y se vuelve a intentar.
+BUSY_SLEEP_SECONDS = 30
+BUSY_ATTEMPTS = 40
+
+
+@contextmanager
+def _turn():
+    """El turno para usar el SAT, esperando si lo tiene la ventana."""
+
+    for attempt in range(BUSY_ATTEMPTS):
+        lock = _Lock()
+        try:
+            lock.__enter__()
+            break
+        except BusyError:
+            if attempt == BUSY_ATTEMPTS - 1:
+                raise
+            clock.sleep(BUSY_SLEEP_SECONDS)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _read_config() -> dict:
@@ -214,10 +237,10 @@ def cmd_procesar(args: argparse.Namespace) -> None:
 
         flow = _flow(args, store)
 
-        with _Lock():
-            if args.esperar:
-                _wait(flow)
-            else:
+        if args.esperar:
+            _wait(flow)
+        else:
+            with _Lock():
                 _run_once(flow)
                 _print_next(flow)
 
@@ -496,60 +519,61 @@ def _scheduled_run(today: date) -> None:
             "python scripts/descarga.py programar"
         )
 
-    with _Lock(), _open_store() as store:
+    with _open_store() as store:
         flows = []
         runs: dict[str, dict] = {}
 
-        for rfc in settings.rfcs:
-            print(f"\n== {rfc} ==")
-            run = {"id": store.start_scheduled_run(rfc, datetime.now()), "requested": 0,
-                   "skipped": 0, "problems": []}
-            runs[rfc] = run
-            try:
-                fiel = _credentials().load(rfc)
-            except (CredentialError, FielError) as error:
-                print(f"No se puede usar la e.firma de {rfc}: {error}")
-                store.finish_scheduled_run(
-                    run["id"], "Falló", f"No se pudo usar la e.firma: {error}"
-                )
-                del runs[rfc]
-                continue
+        with _turn():
+            for rfc in settings.rfcs:
+                print(f"\n== {rfc} ==")
+                run = {"id": store.start_scheduled_run(rfc, datetime.now()), "requested": 0,
+                       "skipped": 0, "problems": []}
+                runs[rfc] = run
+                try:
+                    fiel = _credentials().load(rfc)
+                except (CredentialError, FielError) as error:
+                    print(f"No se puede usar la e.firma de {rfc}: {error}")
+                    store.finish_scheduled_run(
+                        run["id"], "Falló", f"No se pudo usar la e.firma: {error}"
+                    )
+                    del runs[rfc]
+                    continue
 
-            days_left = (fiel.valid_until.date() - today).days
-            if days_left <= 30:
-                print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
-                run["problems"].append(f"La e.firma vence en {days_left} días")
+                days_left = (fiel.valid_until.date() - today).days
+                if days_left <= 30:
+                    print(f"AVISO: la e.firma de {fiel.rfc} vence en {days_left} días.")
+                    run["problems"].append(f"La e.firma vence en {days_left} días")
 
-            flow = _flow(args=None, store=store, fiel=fiel)
-            flows.append(flow)
+                flow = _flow(args=None, store=store, fiel=fiel)
+                flows.append(flow)
 
-            last_end = {
-                (direction, kind): store.latest_end(
-                    rfc, DownloadDirection(direction), RequestType(kind)
-                )
-                for direction, kind in settings.kinds
-            }
+                last_end = {
+                    (direction, kind): store.latest_end(
+                        rfc, DownloadDirection(direction), RequestType(kind)
+                    )
+                    for direction, kind in settings.kinds
+                }
 
-            try:
-                for planned in plan(settings, rfc, today, last_end):
-                    if flow.uses_left(planned.parameters) < 2:
-                        print(f"{planned.reason}: ya se había pedido, se omite.")
-                        run["skipped"] += 1
-                        continue
+                try:
+                    for planned in plan(settings, rfc, today, last_end):
+                        if flow.uses_left(planned.parameters) < 2:
+                            print(f"{planned.reason}: ya se había pedido, se omite.")
+                            run["skipped"] += 1
+                            continue
 
-                    try:
-                        stored = flow.request(planned.parameters)
-                    except SatRejectedError as error:
-                        print(f"{planned.reason}: {error}")
-                        run["problems"].append(f"{planned.reason}: {error}")
-                        continue
+                        try:
+                            stored = flow.request(planned.parameters)
+                        except SatRejectedError as error:
+                            print(f"{planned.reason}: {error}")
+                            run["problems"].append(f"{planned.reason}: {error}")
+                            continue
 
-                    run["requested"] += 1
-                    print(f"{planned.reason}: aceptada ({stored.request_id}).")
-            except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
-                # Lo pedido queda registrado; las demás empresas siguen.
-                print(f"Error con el SAT para {rfc}: {error}")
-                run["problems"].append(f"Error con el SAT: {error}")
+                        run["requested"] += 1
+                        print(f"{planned.reason}: aceptada ({stored.request_id}).")
+                except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
+                    # Lo pedido queda registrado; las demás empresas siguen.
+                    print(f"Error con el SAT para {rfc}: {error}")
+                    run["problems"].append(f"Error con el SAT: {error}")
 
         if not flows:
             raise ValueError("Ninguna empresa de la descarga programada tiene e.firma utilizable.")
@@ -612,7 +636,12 @@ def _print_next(flow: DownloadFlow) -> None:
 
 
 def _wait(flow, until: datetime | None = None, quiet: bool = False) -> None:
-    """Verifica hasta terminar; acepta un flujo o una lista (una por empresa)."""
+    """
+    Verifica hasta terminar; acepta un flujo o una lista (una por empresa).
+
+    Solo ocupa el turno mientras consulta. Una solicitud detenida en el SAT
+    puede esperar horas, y con el turno ocupado la ventana no podía pedir nada.
+    """
 
     flows = _flows(flow)
 
@@ -623,14 +652,22 @@ def _wait(flow, until: datetime | None = None, quiet: bool = False) -> None:
 
     try:
         while True:
-            for current in flows:
-                try:
-                    _run_once(current)
-                except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
-                    if len(flows) == 1:
-                        raise
-                    # Con varias empresas, la falla de una no detiene a las demás.
-                    print(f"Error con el SAT para {current.gateway.rfc}: {error}")
+            try:
+                with _Lock():
+                    for current in flows:
+                        try:
+                            _run_once(current)
+                        except (SatAuthenticationError, SatRejectedError, SatServiceError) as error:
+                            if len(flows) == 1:
+                                raise
+                            # Con varias empresas, la falla de una no detiene a las demás.
+                            print(f"Error con el SAT para {current.gateway.rfc}: {error}")
+            except BusyError:
+                # La ventana está usando el SAT.
+                if until is not None and datetime.now() > until:
+                    return
+                clock.sleep(BUSY_SLEEP_SECONDS)
+                continue
 
             next_at = _next_due(flows)
 

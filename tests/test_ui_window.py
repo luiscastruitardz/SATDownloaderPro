@@ -156,6 +156,52 @@ class WindowTests(unittest.TestCase):
 
         self.assertTrue(any("trabajando" in text for text in statuses))
 
+    def test_requests_wait_for_their_turn_and_are_sent_once(self):
+        from PySide6.QtCore import Qt
+
+        ctx = self._direct()
+        notices = []
+        ctx.worker.notice.connect(
+            lambda text, kind: notices.append((kind, text)), Qt.ConnectionType.DirectConnection
+        )
+        today = date.today()
+
+        def requests(hour):
+            return logic.build_requests(
+                RFC, today, today, [DownloadDirection.RECEIVED], RequestType.XML,
+                now=datetime.combine(today, datetime.min.time()) + timedelta(hours=hour),
+            )
+
+        with self.workspace.lock():
+            ctx.worker.submit(RFC, requests(10))
+            ctx.worker.submit(RFC, requests(11))  # presionó otra vez
+        self.assertEqual(ctx.store.list_requests(), [])
+        self.assertIn("en espera", notices[-1][1])
+
+        self.gateway.request_responses.append(accepted())
+        ctx.worker.process_due(RFC)
+        self.assertEqual(len(ctx.store.list_requests()), 1)
+
+        ctx.worker.process_due(RFC)  # no se vuelve a mandar
+        self.assertEqual(len(ctx.store.list_requests()), 1)
+
+    def test_lock_of_a_closed_process_does_not_block(self):
+        import subprocess
+
+        from core.workspace import BusyError
+
+        finished_process = subprocess.Popen([sys.executable, "-c", ""])
+        finished_process.wait()
+        lock = self.workspace.lock_file
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(finished_process.pid), encoding="ascii")
+        self.assertFalse(self.workspace.is_busy())
+        with self.workspace.lock():
+            self.assertTrue(self.workspace.is_busy())
+            with self.assertRaises(BusyError), self.workspace.lock():
+                pass
+        self.assertFalse(lock.exists())
+
     def test_submit_runs_in_the_worker_thread(self):
         from PySide6.QtCore import QEventLoop, QTimer
 
