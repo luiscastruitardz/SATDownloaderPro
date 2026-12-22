@@ -228,6 +228,7 @@ class PortalPage(QWidget):
         row.setSpacing(8)
         self.start = DateField()
         self.end = DateField()
+        self.start.go_next(self.end)
         for widget, label in ((self.start, "Del"), (self.end, "al")):
             widget.setMaximumDate(QDate.currentDate())
             widget.rejected.connect(lambda reason: self.window.toast.show_message(reason, "warn"))

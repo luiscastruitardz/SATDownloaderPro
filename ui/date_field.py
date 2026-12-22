@@ -61,6 +61,9 @@ class DateField(QWidget):
     rejected = Signal(str)
     """El usuario escribió algo que no se aceptó; trae el motivo."""
 
+    entered = Signal()
+    """El usuario presionó Enter con una fecha aceptada."""
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._date = QDate.currentDate()
@@ -76,7 +79,7 @@ class DateField(QWidget):
         self.edit.setFixedWidth(112)
         self.edit.setToolTip("Escriba la fecha (dd/mm/aaaa) o elíjala en el calendario")
         self.edit.editingFinished.connect(self._typed)
-        self.edit.returnPressed.connect(self._typed)
+        self.edit.returnPressed.connect(self._enter)
         self.edit.installEventFilter(self)
         layout.addWidget(self.edit)
 
@@ -102,7 +105,7 @@ class DateField(QWidget):
     def eventFilter(self, watched, event) -> bool:
         # Al entrar al campo se selecciona todo: se escribe la fecha completa encima.
         if watched is self.edit and event.type() == QEvent.Type.FocusIn:
-            QTimer.singleShot(0, self.edit.selectAll)
+            QTimer.singleShot(0, self.edit, self.edit.selectAll)
         return super().eventFilter(watched, event)
 
     # -- interfaz parecida a QDateEdit ------------------------------------
@@ -134,7 +137,16 @@ class DateField(QWidget):
     def maximumDate(self) -> QDate:
         return self._maximum
 
+    def go_next(self, other: "DateField") -> None:
+        """Con Enter se pasa a la otra fecha."""
+
+        self.entered.connect(lambda: other.edit.setFocus(Qt.FocusReason.TabFocusReason))
+
     # -- internos ---------------------------------------------------------
+
+    def _enter(self) -> None:
+        if self._typed():
+            self.entered.emit()
 
     def _clamp(self, value: QDate) -> QDate:
         return max(self._minimum, min(value, self._maximum))
@@ -143,25 +155,28 @@ class DateField(QWidget):
         self.edit.setText(self._date.toString(FORMAT))
         self.edit.setStyleSheet("")
 
-    def _typed(self) -> None:
+    def _typed(self) -> bool:
+        """Toma lo escrito; False si la fecha no se aceptó."""
+
         text = self.edit.text()
         value = QDate.fromString(text, FORMAT)
 
         if text == self._date.toString(FORMAT):
-            return
+            return True
 
         if not value.isValid():
             self._reject(f"La fecha {text} no existe; use dd/mm/aaaa.")
-            return
+            return False
         if value < self._minimum:
             self._reject(f"La fecha no puede ser antes del {self._minimum.toString(FORMAT)}.")
-            return
+            return False
         if value > self._maximum:
             self._reject(f"La fecha no puede ser después del {self._maximum.toString(FORMAT)}.")
-            return
+            return False
 
         self.setDate(value)
         self.edited.emit(value)
+        return True
 
     def _reject(self, reason: str) -> None:
         self._show()

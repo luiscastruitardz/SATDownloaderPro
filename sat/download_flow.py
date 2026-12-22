@@ -238,13 +238,29 @@ class DownloadFlow:
 
         return [self.process(item.request_id) for item in self.due_requests()]
 
-    def process(self, request_id: str) -> StepReport:
-        """Verifica una solicitud y, si ya terminó, descarga sus paquetes."""
+    def process(self, request_id: str, manual: bool = False) -> StepReport:
+        """
+        Verifica una solicitud y, si ya terminó, descarga sus paquetes.
 
-        stored = self._get(request_id)
+        manual: la pidió la persona; si el SAT no ha terminado, no retrasa la
+        siguiente consulta automática.
+        """
+
+        stored = before = self._get(request_id)
 
         if stored.state in (SatRequestState.PENDING, SatRequestState.STALLED):
             stored = self.check(request_id)
+            if (
+                manual
+                and stored.state in (SatRequestState.PENDING, SatRequestState.STALLED)
+                and before.next_check_at
+                and before.next_check_at > self._now()
+            ):
+                self.store.update_request(
+                    request_id,
+                    next_check_at=before.next_check_at,
+                    check_count=before.check_count,
+                )
 
         new_cfdis = 0
         if stored.state is SatRequestState.READY:

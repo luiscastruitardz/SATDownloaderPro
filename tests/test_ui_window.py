@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 from core.workspace import Workspace
 from models.enums import DownloadDirection, RequestType, SatRequestState
 from sat.download_response import DownloadResponse
-from tests.test_download_flow import FakeGateway, accepted, cfdi, finished, zip_of
+from tests.test_download_flow import FakeGateway, accepted, cfdi, finished, in_progress, zip_of
 from tests.test_sat_protocol import PASSWORD, RFC, make_test_fiel_files
 from ui import logic
 
@@ -184,6 +184,47 @@ class WindowTests(unittest.TestCase):
 
         ctx.worker.process_due(RFC)  # no se vuelve a mandar
         self.assertEqual(len(ctx.store.list_requests()), 1)
+
+    def test_verify_now_answers_and_does_not_delay_the_next_check(self):
+        from types import SimpleNamespace
+
+        from PySide6.QtCore import Qt
+
+        from sat.soap_client import SatServiceError
+        from ui.pages.downloads import COLUMNS, DownloadsPage
+
+        ctx = self._direct()
+        notices = []
+        ctx.worker.notice.connect(
+            lambda text, kind: notices.append((kind, text)), Qt.ConnectionType.DirectConnection
+        )
+        yesterday = date.today() - timedelta(days=1)
+        self.gateway.request_responses.append(accepted())
+        ctx.worker.submit(RFC, logic.build_requests(
+            RFC, yesterday, yesterday, [DownloadDirection.RECEIVED], RequestType.XML
+        ))
+        before = ctx.store.list_requests()[0]
+
+        self.gateway.verify_responses += [in_progress(), in_progress(), SatServiceError("sin conexión")]
+        for _ in range(3):
+            ctx.worker.verify_now(RFC, before.request_id)
+
+        after = ctx.store.get_request(before.request_id)
+        self.assertEqual(after.next_check_at, before.next_check_at)
+        self.assertIsNotNone(after.last_check_at)
+        self.assertIn("el SAT sigue en proceso", notices[-2][1])
+        self.assertEqual(notices[-1][0], "warn")
+        self.assertIn("sin conexión", notices[-1][1])
+
+        page = DownloadsPage(ctx, SimpleNamespace(toast=None))
+        self.addCleanup(page.deleteLater)
+        page.refresh()
+        shown = page.model.item(0, COLUMNS.index("Última consulta")).text()
+        self.assertEqual(shown, f"hoy {after.last_check_at:%H:%M}")
+
+        with self.workspace.lock():
+            ctx.worker.verify_now(RFC, before.request_id)
+        self.assertIn("No se consultó", notices[-1][1])
 
     def test_lock_of_a_closed_process_does_not_block(self):
         import subprocess

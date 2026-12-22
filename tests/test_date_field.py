@@ -50,6 +50,34 @@ class DateFieldTests(unittest.TestCase):
         self.assertEqual(self.field.date(), QDate(2026, 12, 10))
         self.assertIn("antes del 10/12/2026", self.rejected[0])
 
+    def test_enter_goes_to_the_next_date_only_if_accepted(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QHBoxLayout, QWidget
+
+        from ui.date_field import DateField
+
+        window, end = QWidget(), DateField()
+        layout = QHBoxLayout(window)
+        layout.addWidget(self.field)
+        layout.addWidget(end)
+        self.field.go_next(end)
+        self.addCleanup(window.close)
+        window.show()
+        window.activateWindow()
+        QTest.qWaitForWindowActive(window)
+
+        self.field.edit.setFocus()
+        self.field.edit.setText("31/02/2026")
+        QTest.keyClick(self.field.edit, Qt.Key.Key_Return)
+        self.assertIs(window.focusWidget(), self.field.edit)
+
+        self.field.edit.setText("15/12/2026")
+        QTest.keyClick(self.field.edit, Qt.Key.Key_Return)
+        self.assertIs(window.focusWidget(), end.edit)
+        self.assertEqual(self.field.date(), QDate(2026, 12, 15))
+        self.assertEqual(self.edited, [QDate(2026, 12, 15)])
+
     def test_date_after_maximum_is_rejected(self):
         self.field.setMaximumDate(QDate(2026, 12, 15))
         self.type("16/12/2026")
