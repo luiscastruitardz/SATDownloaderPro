@@ -6,14 +6,23 @@ import base64
 import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date, datetime, time
 from pathlib import Path
+
+import requests
 
 from database.download_store import DownloadStore
 from models.enums import DocumentType, DownloadDirection, RequestType
 from sat import portal_download
 from sat import portal_client as portal
-from sat.portal_client import PortalClient, PortalLoginError, PortalRow
+from sat.portal_client import (
+    PortalClient,
+    PortalLoginError,
+    PortalRow,
+    PortalStopped,
+    PortalUnavailable,
+)
 from sat.portal_download import day_ranges, download_period
 from sat.xml_organizer import XmlOrganizer
 from tests.test_download_flow import RFC, UUID_B, cfdi
@@ -141,6 +150,89 @@ class LoginTests(unittest.TestCase):
         sent = session.sent[0][1]
         self.assertEqual(sent["Ecom_User_ID"], RFC)
         self.assertEqual(sent["userCaptcha"], "WZL4C1")
+
+
+XML = b'<cfdi UUID="x"/>'
+RESET = requests.ConnectionError("('Connection aborted.', ConnectionResetError(10054))")
+
+
+class _Flaky:
+    """Sesión que falla lo que se le pida antes de contestar."""
+
+    def __init__(self, *answers):
+        self.cookies = type("Jar", (), {"clear": lambda self: None})()
+        self.answers = list(answers)
+        self.calls = 0
+
+    def get(self, url, **_):
+        self.calls += 1
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    post = get
+
+
+def _http(status):
+    response = requests.Response()
+    response.status_code = status
+    response._content = XML
+    return response
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(portal, "RETRY_PAUSES", (0, 0, 0, 0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def client(self, *answers):
+        client = PortalClient(_Flaky(*answers))
+        self.steps = []
+        client.trace = self.steps.append
+        return client
+
+    def test_a_cut_connection_is_retried(self):
+        client = self.client(RESET, requests.ConnectTimeout("x"), _http(503), _http(200))
+        self.assertEqual(client.download_xml("u"), XML)
+        self.assertEqual(client.session.calls, 4)
+        self.assertIn("Reintento 1 de 4", self.steps[0])
+
+    def test_gives_up_with_a_message_in_spanish(self):
+        client = self.client(RESET)
+        with self.assertRaises(PortalUnavailable) as caught:
+            client.download_xml("u")
+        self.assertEqual(client.session.calls, 5)
+        self.assertIn("El portal del SAT no responde después de 5 intentos", str(caught.exception))
+        self.assertNotIn("Connection", str(caught.exception))
+
+    def test_other_errors_are_not_retried(self):
+        client = self.client(_http(404))
+        with self.assertRaises(requests.HTTPError):
+            client.download_xml("u")
+        self.assertEqual(client.session.calls, 1)
+
+    def test_the_ciec_is_sent_only_once(self):
+        client = self.client(RESET)
+        with self.assertRaises(PortalUnavailable):
+            client.login(RFC, "secreta", "abc12")
+        self.assertEqual(client.session.calls, 1)
+        self.assertNotIn("secreta", " ".join(self.steps))
+
+    def test_stop_interrupts_the_pause(self):
+        client = self.client(RESET)
+        client.stopped = lambda: True
+        with mock.patch.object(portal, "RETRY_PAUSES", (60,)), self.assertRaises(PortalStopped):
+            client.download_xml("u")
+        self.assertEqual(client.session.calls, 1)
+
+    def test_logout_does_not_wait_or_fail(self):
+        client = self.client(RESET)
+        client.logged_in = True
+        client.logout()
+        self.assertEqual(client.session.calls, 1)
+        self.assertFalse(client.logged_in)
 
 
 class FakeClient:
@@ -296,6 +388,54 @@ class DownloadPeriodTests(unittest.TestCase):
         target = self.root / "DescargaMasiva" / "Recibidos" / RFC / "2026-12" / f"{UUID_A.lower()}.xml"
         self.assertTrue(target.exists())
         self.assertEqual(self.store.count_cfdi(RFC), 1)
+
+    def _three_rows(self):
+        from dataclasses import replace
+
+        ids = [UUID_A, UUID_A.replace("1111", "2222"), UUID_A.replace("1111", "3333")]
+        return [replace(self.rows[0], uuid=uuid, xml_url=uuid) for uuid in ids]
+
+    def test_one_unanswered_xml_does_not_stop_the_rest(self):
+        rows = self._three_rows()
+        client = FakeClient(rows)
+
+        def download(url):
+            client.downloads.append(url)
+            if url == rows[0].uuid:
+                raise PortalUnavailable("no responde")
+            return cfdi(url, "2026-12-15T10:20:30")
+
+        client.download_xml = download
+        summary = self.run_download(client)
+        self.assertEqual((summary.new, len(summary.failed)), (2, 1))
+        covered = self.store.covered_days(RFC, date(2026, 12, 15), date(2026, 12, 15))
+        self.assertNotIn((DownloadDirection.RECEIVED, RequestType.XML, "2026-12-15"), covered)
+
+    def test_two_unanswered_in_a_row_end_the_download_and_keep_what_was_saved(self):
+        rows = self._three_rows()
+        client = FakeClient(rows)
+
+        def download(url):
+            client.downloads.append(url)
+            if url != rows[0].uuid:
+                raise PortalUnavailable("no responde")
+            return cfdi(url, "2026-12-15T10:20:30")
+
+        client.download_xml = download
+        with self.assertRaises(PortalUnavailable):
+            self.run_download(client)
+        self.assertEqual(self.store.count_cfdi(RFC), 1)
+        self.assertEqual(self.store.covered_days(RFC, date(2026, 12, 15), date(2026, 12, 15)), {})
+
+    def test_stopping_during_a_retry_returns_the_summary(self):
+        client = FakeClient(self.rows)
+
+        def stopped(*_):
+            raise PortalStopped("Detenido.")
+
+        client.search_day = stopped
+        summary = self.run_download(client)
+        self.assertEqual((summary.found, summary.failed), (0, []))
 
     def test_second_run_does_not_download_again(self):
         self.run_download(FakeClient(self.rows))

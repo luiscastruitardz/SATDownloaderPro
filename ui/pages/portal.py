@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 
 from models.enums import DownloadDirection
 from core.network_folder import describe
-from sat.portal_client import PortalClient
+from sat.portal_client import PortalClient, PortalUnavailable
 from sat.portal_download import PortalSummary, download_period
 from sat.xml_organizer import DIRECTION_FOLDER, XmlOrganizer, write_error
 from ui import logic, theme
@@ -435,6 +435,7 @@ class PortalPage(QWidget):
         self._set_busy(True)
         self.captcha_image.setText("Abriendo el portal del SAT…")
         client = self.client
+        client.trace = self._progress.message.emit
 
         def done(image: bytes) -> None:
             self._set_busy(False)
@@ -496,7 +497,7 @@ class PortalPage(QWidget):
 
     def _cancel(self) -> None:
         self._stop = True
-        self._log("Deteniendo al terminar el XML en curso…")
+        self._log("Deteniendo al terminar lo que está en curso…")
 
     def _download(self) -> None:
         start, end = _pydate(self.start.date()), _pydate(self.end.date())
@@ -531,6 +532,7 @@ class PortalPage(QWidget):
         self._set_busy(True)
 
         def work() -> PortalSummary:
+            client.stopped = lambda: self._stop
             store = workspace.open_store()
             try:
                 return download_period(
@@ -547,7 +549,13 @@ class PortalPage(QWidget):
                     counterpart=counterpart,
                     metadata=metadata,
                 )
+            except PortalUnavailable as error:
+                raise PortalUnavailable(
+                    f"{error} Lo que ya se bajó quedó guardado: al repetir el mismo "
+                    "periodo solo se baja lo que falta."
+                ) from error
             finally:
+                client.stopped = lambda: False
                 store.close()
 
         def done(summary: PortalSummary) -> None:
@@ -570,5 +578,6 @@ class PortalPage(QWidget):
             if not client.logged_in:
                 self._clear_captcha("La sesión terminó; presione «Mostrar captcha» para entrar de nuevo.")
                 self.new_captcha.setText("Mostrar captcha")
+            self.ctx.data_changed.emit()  # puede haber XML nuevos antes de la falla
 
         run_in_background(work, done, failed)

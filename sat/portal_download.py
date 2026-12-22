@@ -24,7 +24,13 @@ from typing import Callable
 
 from database.download_store import DownloadStore, StoredCfdi
 from models.enums import DocumentType, DownloadDirection, RequestType
-from sat.portal_client import PortalClient, PortalError, PortalSessionExpired
+from sat.portal_client import (
+    PortalClient,
+    PortalError,
+    PortalSessionExpired,
+    PortalStopped,
+    PortalUnavailable,
+)
 from sat.xml_organizer import XmlOrganizer, _write_new, metadata_excel_beside
 
 PACKAGE_ID = "portal"
@@ -153,6 +159,8 @@ def download_period(
                 client, store, organizer, rfc, direction, start, end, now, summary, names,
                 progress, cancelled, document_type, counterpart, metadata, months,
             )
+        except PortalStopped:
+            return summary
         finally:
             for (first_day, last_day, rows) in months.values():
                 if not rows:
@@ -211,6 +219,7 @@ def _direction_days(
                 continue
             pending.append(row)
 
+        unanswered = False
         for number, row in enumerate(pending, 1):
             if cancelled():
                 return
@@ -221,10 +230,18 @@ def _direction_days(
                 content = client.download_xml(row.xml_url)
             except PortalSessionExpired:
                 raise
+            except PortalUnavailable as error:
+                # Uno solo puede ser problema de ese XML; dos seguidos, del portal.
+                if unanswered:
+                    raise
+                unanswered = True
+                summary.failed.append(f"{row.uuid}: {error}")
+                continue
             except (PortalError, OSError) as error:
                 summary.failed.append(f"{row.uuid}: {error}")
                 continue
 
+            unanswered = False
             result = organizer.save_xml(content, f"{row.uuid}.xml", rfc, direction)
             for saved in result.cfdis:
                 store.add_cfdi(
