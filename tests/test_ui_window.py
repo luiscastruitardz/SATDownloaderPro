@@ -73,6 +73,29 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(ctx.shutdown)
         return ctx
 
+    def test_portal_progress_always_shows_the_last_message(self):
+        from types import SimpleNamespace
+
+        from ui.pages.portal import PortalPage
+
+        page = PortalPage(self._context(), SimpleNamespace(toast=None))
+        self.addCleanup(page.deleteLater)
+        page.resize(900, 700)
+        page.show()
+        for number in range(60):
+            page._log(f"renglón {number}")
+        self.app.processEvents()
+        bar = page.log.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+
+        bar.setValue(0)  # la persona sube a leer
+        page._log("Bajando emitidos del 21/12/2026: 5 de 40…")
+        page._log("  GET portal → 200")
+        self.app.processEvents()
+
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertIn("5 de 40", page.current.text())  # el detalle no lo tapa
+
     def _direct(self):
         """Contexto cuyo trabajador se usa en este hilo (más simple de probar)."""
 

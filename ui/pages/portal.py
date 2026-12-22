@@ -301,6 +301,11 @@ class PortalPage(QWidget):
 
     def _log_card(self) -> Card:
         card = Card("Avance")
+        # Lo que está haciendo ahora, siempre a la vista.
+        self.current = QLabel("Sin actividad.")
+        self.current.setWordWrap(True)
+        self.current.setStyleSheet("font-weight: 600;")
+        card.body.addWidget(self.current)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(160)
@@ -419,7 +424,14 @@ class PortalPage(QWidget):
         self._update()
 
     def _log(self, text: str) -> None:
-        self.log.appendPlainText(f"{datetime.now():%H:%M:%S}  {text}")
+        now = f"{datetime.now():%H:%M:%S}"
+        self.log.appendPlainText(f"{now}  {text}")
+        # Qt deja de seguir el texto si alguien subió la barra aunque sea un
+        # renglón, y la descarga parece detenida.
+        bar = self.log.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        if not text.startswith("  "):  # los pasos de detalle van con sangría
+            self.current.setText(f"{now}  {text}")
         self.ctx.status.emit(text)
 
     def _set_busy(self, busy: bool) -> None:
