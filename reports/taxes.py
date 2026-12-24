@@ -37,7 +37,7 @@ from reports import diot, tax_sources
 from reports.diot import CREDIT, MONEY, ZERO, Cfdi, Entry, Worksheet, _local, month_label
 from reports.missing_xml import saved_metadata
 from reports.tax_return import TaxReturn
-from reports.tax_sources import Ledger, PayrollView
+from reports.tax_sources import Ledger, Movement, PayrollView
 
 PESO = Decimal("1")
 TOLERANCE = Decimal("1")
@@ -76,14 +76,17 @@ class Collected:
     paid: date | None
     invoice: str
     amounts: dict[str, Decimal]
+    folio: str = ""
+    """Folio de la factura cobrada."""
 
 
 INVOICE, PAYMENT, ISSUED_CREDIT = "Factura PUE", "Complemento de pago", "Nota de crédito"
 
 
-def _previous(month: str) -> str:
+def _previous(month: str, back: int = 1) -> str:
     year, number = (int(part) for part in month.split("-"))
-    return f"{year - 1}-12" if number == 1 else f"{year}-{number - 1:02d}"
+    year, number = divmod(year * 12 + number - 1 - back, 12)
+    return f"{year}-{number + 1:02d}"
 
 
 def read_issued(path: Path, rfc: str) -> Cfdi | Receipt | None:
@@ -111,13 +114,13 @@ def read_issued(path: Path, rfc: str) -> Cfdi | Receipt | None:
     )
 
 
-def collect_issued(folder: Path, rfc: str, month: str, workers: int = 16) -> tuple[dict[str, Cfdi], list[Receipt]]:
+def collect_issued(folder: Path, rfc: str, month: str, workers: int = 16, back: int = 1) -> tuple[dict[str, Cfdi], list[Receipt]]:
     """
     Emitidos desde el mes anterior (un recibo puede timbrarse antes de
     pagarse) y hasta hoy (un complemento puede timbrarse meses después).
     """
 
-    since = _previous(month)
+    since = _previous(month, back)
     files = [path for path in folder.rglob("*.xml")
              if "Error" not in (parts := path.relative_to(folder).parts) and (len(parts) < 2 or parts[0] >= since)]
     with ThreadPoolExecutor(workers) as pool:
@@ -139,7 +142,7 @@ def _collected(cfdis: dict[str, Cfdi], month: str) -> tuple[list[Collected], lis
     for cfdi in cfdis.values():
         issued_now = diot._month_key(cfdi.issued) == month
         if cfdi.kind == "I" and cfdi.method == "PUE" and issued_now:
-            found.append(Collected(INVOICE, cfdi, cfdi.issued, cfdi.uuid, cfdi.amounts))
+            found.append(Collected(INVOICE, cfdi, cfdi.issued, cfdi.uuid, cfdi.amounts, cfdi.folio))
         elif cfdi.kind == "E" and issued_now:
             found.append(Collected(ISSUED_CREDIT, cfdi, cfdi.issued, cfdi.uuid, cfdi.amounts))
         elif cfdi.kind == "P":
@@ -152,7 +155,8 @@ def _collected(cfdis: dict[str, Cfdi], month: str) -> tuple[list[Collected], lis
                     invoice = cfdis.get(payment.document)
                     amounts = (diot._scaled(invoice.amounts, payment.paid_amount / invoice.total)
                                if invoice is not None and invoice.total else diot._empty())
-                (found if paid_now else outside).append(Collected(PAYMENT, cfdi, payment.paid, payment.document, amounts))
+                (found if paid_now else outside).append(
+                    Collected(PAYMENT, cfdi, payment.paid, payment.document, amounts, payment.folio))
     found.sort(key=lambda item: (item.kind != INVOICE, item.paid or date.min, item.cfdi.folio))
     return found, outside
 
@@ -245,6 +249,10 @@ class Taxes:
     warnings: list[str] = field(default_factory=list)
     mismatches: list[Mismatch] = field(default_factory=list)
     metadata_rows: int = 0
+    issued: dict[str, Cfdi] = field(default_factory=dict)
+    """Los emitidos leídos, desde el mes anterior."""
+    metadata: dict[str, dict] = field(default_factory=dict)
+    ledger: Ledger | None = None
 
     def amount(self, key: str) -> Decimal:
         return next((line.amount or ZERO for line in self.lines if line.key == key), ZERO)
@@ -271,7 +279,7 @@ def build(
     def cancelled(uuid: str) -> bool:
         return str(metadata.get(uuid, {}).get("Estatus", "1")).strip() == "0"
 
-    result = Taxes(sheet.rfc, month, sheet, metadata_rows=len(metadata))
+    result = Taxes(sheet.rfc, month, sheet, metadata_rows=len(metadata), issued=cfdis, metadata=metadata, ledger=ledger)
     everything, outside = _collected(cfdis, month)
     result.outside = [item for item in outside if not cancelled(item.cfdi.uuid)]
     result.collected = [item for item in everything if not cancelled(item.cfdi.uuid)]
@@ -454,94 +462,185 @@ def _warn(result: Taxes, cfdis: dict[str, Cfdi], metadata: dict[str, dict], view
 ONLY_BOOKS, ONLY_DIOT, OTHER_AMOUNT, CENTS = "Solo en contabilidad", "Solo en la DIOT", "Importe distinto", "Centavos"
 
 
-def _mentions(text: str, folio: str) -> bool:
-    """El concepto de la póliza trae el folio de la factura («…-OFICINA-A382 PARTNET»)."""
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[A-Z0-9]+", text.upper()))
 
+
+def _code(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+@dataclass(slots=True, eq=False)
+class Posting:
+    """Un movimiento del auxiliar con lo que suma al impuesto."""
+
+    move: Movement
+    amount: Decimal
+    tokens: set[str]
+    words: set[str]
+
+
+@dataclass(slots=True, eq=False)
+class Item:
+    """Lo que un comprobante suma al impuesto."""
+
+    folio: str
+    uuid: str
+    name: str
+    amount: Decimal
+    source: Entry | Collected
+
+
+def _mentions(posting: Posting, folio: str, uuid: str = "") -> bool:
+    """
+    La póliza trae el folio de la factura («…-OFICINA-A382 PARTNET»), en su
+    columna o en el concepto; sin folio, contabilidad anota el folio fiscal.
+    """
+
+    reference = _code(posting.move.reference)
+    if reference and (reference == _code(folio) or (len(reference) >= 4 and uuid and uuid.upper().startswith(reference))
+                      or (len(reference) >= 4 and uuid and uuid.upper().endswith(reference))):
+        return True
     folio = folio.upper()
     digits = re.sub(r"\D", "", folio)
-    if len(digits) < 3:
-        return False
-    return any(token == folio or (token.isdigit() and token == digits) for token in re.findall(r"[A-Z0-9]+", text.upper()))
+    return len(digits) >= 3 and (folio in posting.tokens or digits in posting.tokens)
 
 
-def _match_credit(sheet: Worksheet, ledger: Ledger) -> list[Mismatch]:
+def _postings(ledger: Ledger, kind: str) -> list[Posting]:
+    found = []
+    for move in ledger.movements.get(kind, []):
+        value = tax_sources.effect(kind, move)
+        if value:
+            found.append(Posting(move, value, _tokens(move.text), set(_words(move.text))))
+    return found
+
+
+def _pair(items: list[Item], postings: list[Posting]) -> tuple[list[Item], list[Posting], list[tuple[Item, list[Posting]]], Decimal]:
     """
-    Auxiliar de IVA acreditable contra la DIOT. Primero por folio, porque una
-    factura puede ir en varias pólizas; después por importe. Los efectos
-    suman la diferencia entre los dos.
+    Empareja comprobantes con pólizas: primero por folio, porque una factura
+    puede ir en varias pólizas, y después por importe. Devuelve lo que queda
+    de cada lado, lo que coincide en folio pero no en importe, y los centavos.
     """
 
-    movements = [item for item in ledger.movements.get(tax_sources.VAT_CREDIT, []) if item.debit]
-    entries = [entry for entry in sheet.included if abs(entry.vat) >= tax_sources.CENT]
+    items, postings = [item for item in items if abs(item.amount) >= tax_sources.CENT], list(postings)
+    different: list[tuple[Item, list[Posting]]] = []
     cents = ZERO
-    result: list[Mismatch] = []
 
-    def take(entry: Entry, found: list) -> None:
-        nonlocal cents
-        cents += sum((item.debit for item in found), ZERO) - entry.vat
-        entries.remove(entry)
-        for item in found:
-            movements.remove(item)
+    def total(found: list[Posting]) -> Decimal:
+        return sum((posting.amount for posting in found), ZERO)
 
-    def by_folio(entry: Entry) -> list:
-        return [item for item in movements if entry.cfdi.folio and _mentions(item.text, entry.cfdi.folio)]
+    def take(item: Item, found: list[Posting]) -> None:
+        items.remove(item)
+        for posting in found:
+            postings.remove(posting)
 
-    for entry in list(entries):
-        found = by_folio(entry)
-        if found and abs(sum((item.debit for item in found), ZERO) - entry.vat) <= TOLERANCE:
-            take(entry, found)
-    for entry in list(entries):
-        found = next((item for item in movements if abs(item.debit - entry.vat) <= tax_sources.CENT), None)
-        if found is not None:
-            take(entry, [found])
-    for entry in list(entries):
-        # Con importe distinto, además del folio debe coincidir el proveedor.
-        name = _words(entry.cfdi.issuer_name)
-        found = [item for item in by_folio(entry) if name and name[0] in _words(item.text)]
+    def same_name(item: Item, posting: Posting) -> bool:
+        name = _words(item.name)
+        return bool(name) and name[0] in posting.words
+
+    by_folio = {id(item): [posting for posting in postings if _mentions(posting, item.folio, item.uuid)] for item in items}
+
+    def left(item: Item) -> list[Posting]:
+        return [posting for posting in by_folio[id(item)] if posting in alive]
+
+    # Del más seguro al menos seguro.
+    for rule in ("suma", "proveedor", "una", "importe y nombre", "importe"):
+        for item in list(items):
+            alive = set(postings)
+            found: list[Posting] = []
+            if rule == "suma":
+                found = left(item)
+            elif rule == "proveedor":
+                found = [posting for posting in left(item) if same_name(item, posting)]
+            elif rule == "una":
+                found = [posting for posting in left(item) if abs(posting.amount - item.amount) <= TOLERANCE][:1]
+            else:
+                found = [posting for posting in postings if abs(posting.amount - item.amount) <= tax_sources.CENT
+                         and (rule == "importe" or same_name(item, posting))][:1]
+            if found and abs(total(found) - item.amount) <= TOLERANCE:
+                cents += total(found) - item.amount
+                take(item, found)
+    for item in list(items):
+        # Con importe distinto, además del folio debe coincidir el nombre.
+        alive = set(postings)
+        found = [posting for posting in left(item) if same_name(item, posting)]
         if found:
-            posted = sum((item.debit for item in found), ZERO)
-            result.append(Mismatch(OTHER_AMOUNT, found[0].day, entry.cfdi.folio, entry.cfdi.issuer_name, posted - entry.vat,
-                                   f"Contabilidad {posted:,.2f}; DIOT {entry.vat:,.2f}."))
-            entries.remove(entry)
-            for item in found:
-                movements.remove(item)
+            different.append((item, found))
+            take(item, found)
+    return items, postings, different, cents
 
-    included = {entry.invoice for entry in sheet.included}
-    for cfdi, items in _group_by_invoice(sheet, movements, included):
-        posted = sum((item.debit for item in items), ZERO)
-        result.append(Mismatch(ONLY_BOOKS, items[0].day, ", ".join(dict.fromkeys(item.policy for item in items)), items[0].text,
-                               posted, _why_only_books(sheet, cfdi, posted)))
-    for entry in entries:
-        detail = entry.reason
-        if entry.paid and diot._month_key(entry.paid) < sheet.month:
-            detail = (f"Se pagó el {entry.paid:%d/%m/%Y} y la factura es del {entry.cfdi.issued:%d/%m/%Y}: entra en "
-                      f"{month_label(sheet.month)}. Revise que contabilidad no la haya acreditado en {month_label(diot._month_key(entry.paid))}.")
-        result.append(Mismatch(ONLY_DIOT, entry.paid or entry.cfdi.issued, entry.cfdi.folio or entry.invoice,
-                               entry.cfdi.issuer_name, -entry.vat, detail))
+
+def _mismatches(items: list[Item], postings: list[Posting], app: str, only_app: str, day_of, why_books, why_app, find_invoice) -> list[Mismatch]:
+    """Las partidas que suman la diferencia entre contabilidad y los comprobantes."""
+
+    alone, posted, different, cents = _pair(items, postings)
+    result: list[Mismatch] = []
+    for item, found in different:
+        value = sum((posting.amount for posting in found), ZERO)
+        result.append(Mismatch(OTHER_AMOUNT, found[0].move.day, item.folio, item.name, value - item.amount,
+                               f"Contabilidad {value:,.2f}; {app} {item.amount:,.2f}."))
+    groups: dict[str, tuple[Cfdi | None, list[Posting]]] = {}
+    for index, posting in enumerate(posted):
+        invoice = find_invoice(posting)
+        groups.setdefault(invoice.uuid if invoice else str(index), (invoice, []))[1].append(posting)
+    for invoice, found in groups.values():
+        value = sum((posting.amount for posting in found), ZERO)
+        result.append(Mismatch(ONLY_BOOKS, found[0].move.day, ", ".join(dict.fromkeys(posting.move.policy for posting in found)),
+                               found[0].move.text, value, why_books(invoice, value)))
+    for item in alone:
+        result.append(Mismatch(only_app, day_of(item), item.folio or item.uuid, item.name, -item.amount, why_app(item)))
     if abs(cents) >= tax_sources.CENT:
         result.append(Mismatch(CENTS, None, "", "Redondeos de las partidas que sí coinciden", cents))
     for item in result:
         item.vat = item.vat.quantize(tax_sources.CENT, rounding=ROUND_HALF_UP)
-    result = [item for item in result if item.vat]
-    order = (ONLY_BOOKS, ONLY_DIOT, OTHER_AMOUNT, CENTS)
-    return sorted(result, key=lambda item: (order.index(item.side), -abs(item.vat)))
+    order = (ONLY_BOOKS, only_app, OTHER_AMOUNT, CENTS)
+    return sorted((item for item in result if item.vat), key=lambda item: (order.index(item.side), -abs(item.vat)))
+
+
+def _invoice_finder(cfdis):
+    """Busca la factura que menciona una póliza, por folio y contraparte o por folio fiscal."""
+
+    by_token: dict[str, list[Cfdi]] = defaultdict(list)
+    for cfdi in cfdis:
+        if cfdi.kind == "I":
+            folio = cfdi.folio.upper()
+            for key in {_code(folio), re.sub(r"\D", "", folio), cfdi.uuid[:6].upper()} - {""}:
+                by_token[key].append(cfdi)
+
+    def find(posting: Posting) -> Cfdi | None:
+        keys = posting.tokens | {_code(posting.move.reference)}
+        for cfdi in (cfdi for key in keys for cfdi in by_token.get(key, ())):
+            name = _words(cfdi.issuer_name)
+            if name and name[0] in posting.words and _mentions(posting, cfdi.folio, cfdi.uuid):
+                return cfdi
+        return None
+
+    return find
+
+
+def _match_credit(sheet: Worksheet, ledger: Ledger) -> list[Mismatch]:
+    """Auxiliar de IVA acreditable contra la DIOT. Los efectos suman la diferencia entre los dos."""
+
+    included = {entry.invoice for entry in sheet.included}
+    items = [Item(entry.cfdi.folio, entry.invoice, entry.cfdi.issuer_name, entry.vat, entry) for entry in sheet.included]
+    return _mismatches(
+        items, _postings(ledger, tax_sources.VAT_CREDIT), "DIOT", ONLY_DIOT,
+        lambda item: item.source.paid or item.source.cfdi.issued,
+        lambda cfdi, posted: _why_only_books(sheet, cfdi, posted),
+        lambda item: _why_only_diot(sheet, item.source),
+        _invoice_finder(cfdi for cfdi in sheet.received.values() if cfdi.uuid not in included),
+    )
+
+
+def _why_only_diot(sheet: Worksheet, entry: Entry) -> str:
+    if entry.paid and diot._month_key(entry.paid) < sheet.month:
+        return (f"Se pagó el {entry.paid:%d/%m/%Y} y la factura es del {entry.cfdi.issued:%d/%m/%Y}: entra en "
+                f"{month_label(sheet.month)}. Revise que contabilidad no la haya acreditado en {month_label(diot._month_key(entry.paid))}.")
+    return entry.reason
 
 
 def _words(text: str) -> list[str]:
     return tax_sources.plain(re.sub(r"[^\w]+", " ", text)).split()
-
-
-def _group_by_invoice(sheet: Worksheet, movements: list, included: set[str]) -> list[tuple[Cfdi | None, list]]:
-    """Junta las pólizas de una misma factura, que puede ser de otro mes."""
-
-    invoices = [(cfdi, name[0]) for cfdi in sheet.received.values()
-                if cfdi.kind == "I" and cfdi.uuid not in included and cfdi.folio and (name := _words(cfdi.issuer_name))]
-    groups: dict[str, tuple[Cfdi | None, list]] = {}
-    for index, item in enumerate(movements):
-        words = _words(item.text)
-        found = next((cfdi for cfdi, name in invoices if name in words and _mentions(item.text, cfdi.folio)), None)
-        groups.setdefault(found.uuid if found else str(index), (found, []))[1].append(item)
-    return list(groups.values())
 
 
 def _why_only_books(sheet: Worksheet, cfdi: Cfdi | None, posted: Decimal) -> str:
@@ -566,12 +665,15 @@ def prepare(
     diot_folder: Path | None = None,
     view_file: Path | str | None = None,
     ledger_files: list[str] | None = None,
+    company: str = "",
+    back: int = 1,
+    sheet: Worksheet | None = None,
 ) -> Taxes:
     """Lee todo lo del mes. Un visor o auxiliar que no sirve se avisa y no detiene la cédula."""
 
     base, rfc = Path(base), rfc.upper()
-    sheet = diot.prepare(base, rfc, month, payments_file, diot_folder)
-    cfdis, receipts = collect_issued(base / "Emitidos" / rfc, rfc, month)
+    sheet = sheet or diot.prepare(base, rfc, month, payments_file, diot_folder)
+    cfdis, receipts = collect_issued(base / "Emitidos" / rfc, rfc, month, back=back)
     _, metadata = saved_metadata(base / "EmitidosMetadata" / rfc)
     problems: list[str] = []
     view = ledger = None
@@ -586,7 +688,7 @@ def prepare(
         problems.append("Sin visor de nóminas: el ISR por sueldos sale solo de los XML.")
     if ledger_files:
         try:
-            ledger = tax_sources.read_ledger(list(ledger_files), month)
+            ledger = tax_sources.read_ledger(list(ledger_files), month, company)
             if not ledger.totals:
                 problems.append(f"Los auxiliares no traen cuentas de impuestos con movimientos en {month_label(month)}.")
         except (OSError, ValueError) as error:

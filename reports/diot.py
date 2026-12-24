@@ -210,6 +210,8 @@ class Payment:
     amounts: dict[str, Decimal] | None
     """Desglose en pesos de lo pagado (Pagos 2.0), o None si hay que prorratear la factura."""
     isr_withheld: bool = False
+    folio: str = ""
+    """Serie y folio de la factura, como los anota el complemento."""
 
 
 @dataclass(slots=True)
@@ -356,7 +358,8 @@ def _payments(root, label: str, notes: list[str]) -> list[Payment]:
                         elif tax == "001":
                             amounts["ret_isr"] += _dec(withholding.get("ImporteDR")) * to_pesos
                             isr = True
-            found.append(Payment(paid, document.get("IdDocumento", "").upper(), paid_amount, amounts, isr))
+            found.append(Payment(paid, document.get("IdDocumento", "").upper(), paid_amount, amounts, isr,
+                                 document.get("Serie", "") + document.get("Folio", "")))
     return found
 
 

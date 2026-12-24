@@ -24,7 +24,7 @@ el IVA. Son coincidencias, no conclusiones: la app no cambia decisiones de la DI
 
 ## De dónde salen los datos
 
-XML y metadata de recibidos, y el control de pagos elegido en «DIOT». El banco es cualquier hoja de ese
+XML y metadata de recibidos, y el control de pagos del Excel de Bancos de la empresa. El banco es cualquier hoja de ese
 Excel con las columnas Fecha, Descripción y Cargo; el beneficiario se lee de los SPEI y traspasos como los
 escribe Banregio. Sin ese archivo solo se comparan facturas.
 

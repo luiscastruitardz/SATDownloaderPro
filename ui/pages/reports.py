@@ -39,6 +39,7 @@ from reports import duplicates, efos_69b, missing_xml, payroll_excel
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
+from ui.pages.diot import bank_file
 from ui.widgets import Card, PageHeader, run_in_background
 
 
@@ -279,7 +280,7 @@ class ReportsPage(QWidget):
             "Posibles facturas duplicadas entre proveedores",
             "Busca proveedores distintos con facturas vigentes por los mismos importes, facturas que son la "
             "suma de varias de otro proveedor y complementos cuyo pago salió del banco a alguien más. Son "
-            "coincidencias para revisar antes de acreditar el IVA. Usa el control de pagos elegido en «DIOT».",
+            "coincidencias para revisar antes de acreditar el IVA. Usa el Excel de Bancos de la empresa.",
             "Revisar y generar Excel",
         )
         self.duplicates.run.clicked.connect(self._duplicates)
@@ -448,10 +449,7 @@ class ReportsPage(QWidget):
     def _duplicates(self) -> None:
         start, end = self.duplicates.period.period()
         rfc, base = self.ctx.rfc, self.ctx.workspace.cfdi_folder
-        payments_file = str(self.ctx.workspace.read_config().get(f"diot_control_pagos_{rfc}", "") or "")
-        if payments_file and not Path(payments_file).exists():
-            self.duplicates.finished(f"No se encontró el control de pagos de la DIOT: {payments_file}", error=True)
-            return
+        payments_file = bank_file(self.ctx, f"{end:%Y-%m}")
         output = reports_folder() / f"Posibles duplicadas {rfc} {_period_name(start, end)}.xlsx"
         self.duplicates.working("Comparando facturas, complementos y pagos…")
         self._clear(self.duplicates_box)

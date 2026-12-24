@@ -25,6 +25,8 @@ Secciones:
   con el resumen mensual en pantalla.
   También avisa de posibles facturas duplicadas entre proveedores (`docs/facturas-duplicadas.md`).
 - **DIOT**: validar lo pagado en el mes, comparativa contra el visor y archivo de la carga batch.
+  «Validar IVA» compara por mes y año lo declarado, o lo que se va a declarar, contra los auxiliares
+  de contabilidad, los XML y la DIOT.
 - **Impuestos**: cédula para llenar la declaración de IVA, retenciones de IVA e ISR e ISR por sueldos,
   por fecha de pago, comparada con el visor de nóminas y los auxiliares de Microsip. Ya presentada,
   se carga el PDF de la declaración y se compara con los XML. Criterios en `docs/impuestos.md`.

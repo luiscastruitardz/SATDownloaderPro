@@ -174,7 +174,7 @@ def _parse_full(texts: list[list[str]], everything: str) -> TaxReturn:
                    _search(r"EJERCICIO: (\d{4})", everything, "el ejercicio")[1])
     result = TaxReturn(
         rfc=rfc, month=month,
-        kind=_search(r"TIPO DE DECLARACION: ([A-Z ]+?) PERIODICIDAD", everything, "el tipo de declaración")[1].capitalize(),
+        kind=_search(r"TIPO DE DECLARACION: ([A-Z ]+?) (?:TIPO DE COMPLEMENTARIA|PERIODICIDAD)", everything, "el tipo de declaración")[1].capitalize(),
         operation=_search(r"NUMERO DE OPERACION: (\d+)", everything, "el número de operación")[1],
         presented=_presented(_search(r"PRESENTACION: (\d\d/\d\d/\d{4} \d\d:\d\d)", everything, "la fecha de presentación")[1]),
     )
