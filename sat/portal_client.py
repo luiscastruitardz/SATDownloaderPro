@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import re
 import ssl
+import time as clock
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Callable
@@ -50,7 +51,12 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101
 # El portal muestra como máximo 500 renglones por consulta.
 MAX_ROWS = 500
 
-TIMEOUT = (15, 45)  # conectar, esperar respuesta
+# Conectar, esperar respuesta. Con el portal saturado, Windows logra conectar
+# apenas después de los 15 segundos: con 15 se perdían esas conexiones.
+TIMEOUT = (22, 45)
+
+# Segundos de pausa antes de cada reintento (cinco intentos en total).
+RETRY_PAUSES = (5, 10, 20, 30)
 
 CAPTIONS = {
     "uuid": "Folio Fiscal",
@@ -77,6 +83,14 @@ class PortalError(RuntimeError):
 
 class PortalLoginError(PortalError):
     """RFC, contraseña CIEC o captcha incorrectos."""
+
+
+class PortalUnavailable(PortalError):
+    """El SAT no respondió después de todos los reintentos."""
+
+
+class PortalStopped(RuntimeError):
+    """La persona presionó «Detener» mientras se reintentaba."""
 
 
 class PortalSessionExpired(PortalError):
@@ -355,6 +369,8 @@ class PortalClient:
         self.logged_in = False
         self.trace: Callable[[str], None] = lambda _: None
         """Recibe cada paso (sin contraseñas) para mostrarlo en Avance."""
+        self.stopped: Callable[[], bool] = lambda: False
+        """¿Se pidió detener? Se revisa durante las pausas de los reintentos."""
 
     # -- encabezados --------------------------------------------------------
 
@@ -385,19 +401,61 @@ class PortalClient:
             f"{getattr(response, 'status_code', 200)} {where.netloc}{where.path} ({size // 1024} KB)"
         )
 
-    def _get(self, url: str, **headers) -> str:
-        response = self.session.get(url, headers=self._headers(**headers), timeout=TIMEOUT)
+    def _pause(self, seconds: float) -> None:
+        until = clock.monotonic() + seconds
+        while True:
+            if self.stopped():
+                raise PortalStopped("Detenido.")
+            left = until - clock.monotonic()
+            if left <= 0:
+                return
+            clock.sleep(min(left, 0.5))
+
+    def _send(self, send: Callable, url: str, retry: bool = True, **options):
+        """
+        Envía y reintenta con pausas si el SAT corta la conexión, no contesta
+        o responde con un error suyo (5xx). Los demás errores no se reintentan.
+        """
+
+        pauses = RETRY_PAUSES if retry else ()
+        for attempt in range(len(pauses) + 1):
+            try:
+                response = send(url, timeout=TIMEOUT, **options)
+                status = getattr(response, "status_code", 200)
+                if status < 500:
+                    response.raise_for_status()
+                    return response
+                reason = f"error {status} del SAT"
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+            ) as error:
+                reason = "tardó demasiado" if isinstance(error, requests.Timeout) else "cortó la conexión"
+
+            if attempt < len(pauses):
+                self.trace(
+                    f"El portal del SAT no responde ({reason}). "
+                    f"Reintento {attempt + 1} de {len(pauses)} en {pauses[attempt]} segundos…"
+                )
+                self._pause(pauses[attempt])
+
+        tried = f" después de {len(pauses) + 1} intentos" if pauses else ""
+        raise PortalUnavailable(
+            f"El portal del SAT no responde{tried} ({reason}). Intente más tarde."
+        )
+
+    def _get(self, url: str, retry: bool = True, **headers) -> str:
+        response = self._send(self.session.get, url, retry, headers=self._headers(**headers))
         self._step("GET", url, response)
-        response.raise_for_status()
         self.current_url = getattr(response, "url", "") or url
         return response.text
 
-    def _post(self, url: str, data: dict, **headers) -> str:
-        response = self.session.post(
-            url, data=data, headers=self._headers(post=True, **headers), timeout=TIMEOUT
+    def _post(self, url: str, data: dict, retry: bool = True, **headers) -> str:
+        response = self._send(
+            self.session.post, url, retry, data=data, headers=self._headers(post=True, **headers)
         )
         self._step("POST", url, response)
-        response.raise_for_status()
         self.current_url = getattr(response, "url", "") or url
         return response.text
 
@@ -423,6 +481,9 @@ class PortalClient:
                 "submit": "Enviar",
                 "userCaptcha": captcha.strip(),
             },
+            # La CIEC se manda una sola vez: el captcha ya se usó y varios
+            # intentos seguidos podrían bloquear la contraseña.
+            retry=False,
             referer=LOGIN,
             host=LOGIN_HOST,
         )
@@ -464,8 +525,8 @@ class PortalClient:
     def logout(self) -> None:
         if self.logged_in:
             try:
-                self._get(LOGOUT, referer=PORTAL)
-            except requests.RequestException:
+                self._get(LOGOUT, retry=False, referer=PORTAL)
+            except (PortalError, requests.RequestException):
                 pass
         self.session.cookies.clear()
         self.logged_in = False
@@ -521,8 +582,7 @@ class PortalClient:
         return split_while_full(query, start, end)
 
     def download_xml(self, url: str) -> bytes:
-        response = self.session.get(url, headers=self._headers(referer=PORTAL), timeout=TIMEOUT)
-        response.raise_for_status()
+        response = self._send(self.session.get, url, headers=self._headers(referer=PORTAL))
         content = response.content
         if b'UUID="' not in content and b"UUID='" not in content:
             if b"Ecom_User_ID" in content:

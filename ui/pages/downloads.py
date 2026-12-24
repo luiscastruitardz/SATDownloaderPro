@@ -49,7 +49,8 @@ FILTERS = {
     "Canceladas": {SatRequestState.CANCELLED},
 }
 
-COLUMNS = ("Solicitada", "Qué", "Periodo", "Estado", "CFDI", "Siguiente consulta", "Detalle")
+COLUMNS = ("Solicitada", "Qué", "Periodo", "Estado", "CFDI", "Última consulta", "Siguiente consulta",
+           "Detalle")
 
 
 def _qdate(value: date) -> QDate:
@@ -108,6 +109,7 @@ class DownloadsPage(QWidget):
         row.addSpacing(16)
         self.start = DateField()
         self.end = DateField()
+        self.start.go_next(self.end)
         for widget, label in ((self.start, "Del"), (self.end, "al")):
             widget.setMaximumDate(QDate.currentDate())
             widget.rejected.connect(self._rejected)
@@ -339,13 +341,13 @@ class DownloadsPage(QWidget):
 
     def refresh(self) -> None:
         self._update_preview()
+        selected = self._selected()  # antes de cambiar la lista: puede haber renglones nuevos
         wanted = FILTERS[self.filter.currentText()]
         self._requests = [
             r for r in self.ctx.store.list_requests()
             if r.rfc == self.ctx.rfc and (wanted is None or r.state in wanted)
         ]
 
-        selected = self._selected()
         self.model.removeRows(0, self.model.rowCount())
         now = datetime.now()
         for request in self._requests:
@@ -367,10 +369,11 @@ class DownloadsPage(QWidget):
                 QStandardItem(period),
                 state,
                 QStandardItem(f"{request.cfdi_count:,}" if request.cfdi_count else ""),
+                QStandardItem(logic.relative_day(request.last_check_at, now)),
                 QStandardItem(next_check),
                 QStandardItem(request.sat_message),
             ]
-            values[6].setToolTip(f"IdSolicitud: {request.request_id}\n{request.sat_message}")
+            values[-1].setToolTip(f"IdSolicitud: {request.request_id}\n{request.sat_message}")
             self.model.appendRow(values)
 
         for column in range(len(COLUMNS) - 1):

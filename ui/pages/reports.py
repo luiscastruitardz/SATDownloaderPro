@@ -117,6 +117,7 @@ class PeriodPicker(QWidget):
         layout.addSpacing(10)
         self.start = DateField()
         self.end = DateField()
+        self.start.go_next(self.end)
         for widget, text in ((self.start, "Del"), (self.end, "al")):
             widget.setMaximumDate(QDate.currentDate())
             label = QLabel(text)

@@ -40,6 +40,9 @@ from shared.constants import Constants
 log = logging.getLogger(__name__)
 
 SAT_LIFETIME_LIMIT = 2
+
+# CodEstatus del SAT: se agotaron las solicitudes de por vida con estos parámetros.
+_EXHAUSTED_CODE = "5002"
 """El SAT acepta los mismos parámetros 2 veces de por vida."""
 
 # CodEstatus que indican un problema con la e.firma: no tiene caso reintentar.
@@ -102,6 +105,15 @@ def fingerprint(parameters: DownloadParameters) -> str:
     )
 
 
+def uses_left(store: DownloadStore, parameters: DownloadParameters) -> int:
+    """Cuántas veces más se pueden pedir estos parámetros (según el registro)."""
+
+    key = fingerprint(parameters)
+    if store.is_exhausted(key):
+        return 0
+    return max(SAT_LIFETIME_LIMIT - store.count_fingerprint(key), 0)
+
+
 def _filters(parameters: DownloadParameters) -> str:
     parts = []
     if parameters.document_type:
@@ -139,9 +151,7 @@ class DownloadFlow:
     def uses_left(self, parameters: DownloadParameters) -> int:
         """Cuántas veces más se pueden pedir estos parámetros (según el registro)."""
 
-        validated = self._manager.create_request(parameters)
-        used = self.store.count_fingerprint(fingerprint(validated))
-        return max(SAT_LIFETIME_LIMIT - used, 0)
+        return uses_left(self.store, self._manager.create_request(parameters))
 
     def request(
         self,
@@ -156,15 +166,15 @@ class DownloadFlow:
             )
 
         key = fingerprint(validated)
-        used = self.store.count_fingerprint(key)
+        left = uses_left(self.store, validated)
 
-        if used >= SAT_LIFETIME_LIMIT:
+        if left == 0:
             raise RequestLimitError(
-                "Ya se pidieron 2 veces estos mismos datos y el SAT no permite más. "
+                "El SAT ya no acepta estos mismos datos: solo permite pedirlos 2 veces. "
                 "Cambie el periodo (aunque sea un día) para pedirlos otra vez."
             )
 
-        if used == SAT_LIFETIME_LIMIT - 1 and not confirm_last_attempt:
+        if left == 1 and not confirm_last_attempt:
             raise LastAttemptWarning(
                 "Estos mismos datos ya se pidieron una vez. Es la última vez que "
                 "el SAT los acepta; confirme para continuar o cambie el periodo."
@@ -173,6 +183,8 @@ class DownloadFlow:
         response = self.gateway.request(validated)
 
         if not response.success:
+            if response.status_code == _EXHAUSTED_CODE:
+                self.store.mark_exhausted(key, self._now())
             raise SatRejectedError(
                 f"El SAT no aceptó la solicitud: {response.status_code} "
                 f"{response.message}".strip(),
@@ -238,13 +250,29 @@ class DownloadFlow:
 
         return [self.process(item.request_id) for item in self.due_requests()]
 
-    def process(self, request_id: str) -> StepReport:
-        """Verifica una solicitud y, si ya terminó, descarga sus paquetes."""
+    def process(self, request_id: str, manual: bool = False) -> StepReport:
+        """
+        Verifica una solicitud y, si ya terminó, descarga sus paquetes.
 
-        stored = self._get(request_id)
+        manual: la pidió la persona; si el SAT no ha terminado, no retrasa la
+        siguiente consulta automática.
+        """
+
+        stored = before = self._get(request_id)
 
         if stored.state in (SatRequestState.PENDING, SatRequestState.STALLED):
             stored = self.check(request_id)
+            if (
+                manual
+                and stored.state in (SatRequestState.PENDING, SatRequestState.STALLED)
+                and before.next_check_at
+                and before.next_check_at > self._now()
+            ):
+                self.store.update_request(
+                    request_id,
+                    next_check_at=before.next_check_at,
+                    check_count=before.check_count,
+                )
 
         new_cfdis = 0
         if stored.state is SatRequestState.READY:

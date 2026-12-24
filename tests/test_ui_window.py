@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 from core.workspace import Workspace
 from models.enums import DownloadDirection, RequestType, SatRequestState
 from sat.download_response import DownloadResponse
-from tests.test_download_flow import FakeGateway, accepted, cfdi, finished, zip_of
+from tests.test_download_flow import FakeGateway, accepted, cfdi, finished, in_progress, zip_of
 from tests.test_sat_protocol import PASSWORD, RFC, make_test_fiel_files
 from ui import logic
 
@@ -72,6 +72,29 @@ class WindowTests(unittest.TestCase):
         ctx = AppContext(self.workspace, auto_process=False, gateway_factory=lambda fiel: self.gateway)
         self.addCleanup(ctx.shutdown)
         return ctx
+
+    def test_portal_progress_always_shows_the_last_message(self):
+        from types import SimpleNamespace
+
+        from ui.pages.portal import PortalPage
+
+        page = PortalPage(self._context(), SimpleNamespace(toast=None))
+        self.addCleanup(page.deleteLater)
+        page.resize(900, 700)
+        page.show()
+        for number in range(60):
+            page._log(f"renglón {number}")
+        self.app.processEvents()
+        bar = page.log.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+
+        bar.setValue(0)  # la persona sube a leer
+        page._log("Bajando emitidos del 21/12/2026: 5 de 40…")
+        page._log("  GET portal → 200")
+        self.app.processEvents()
+
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertIn("5 de 40", page.current.text())  # el detalle no lo tapa
 
     def _direct(self):
         """Contexto cuyo trabajador se usa en este hilo (más simple de probar)."""
@@ -132,6 +155,93 @@ class WindowTests(unittest.TestCase):
             ctx.worker.process_due(RFC)
 
         self.assertTrue(any("trabajando" in text for text in statuses))
+
+    def test_requests_wait_for_their_turn_and_are_sent_once(self):
+        from PySide6.QtCore import Qt
+
+        ctx = self._direct()
+        notices = []
+        ctx.worker.notice.connect(
+            lambda text, kind: notices.append((kind, text)), Qt.ConnectionType.DirectConnection
+        )
+        today = date.today()
+
+        def requests(hour):
+            return logic.build_requests(
+                RFC, today, today, [DownloadDirection.RECEIVED], RequestType.XML,
+                now=datetime.combine(today, datetime.min.time()) + timedelta(hours=hour),
+            )
+
+        with self.workspace.lock():
+            ctx.worker.submit(RFC, requests(10))
+            ctx.worker.submit(RFC, requests(11))  # presionó otra vez
+        self.assertEqual(ctx.store.list_requests(), [])
+        self.assertIn("en espera", notices[-1][1])
+
+        self.gateway.request_responses.append(accepted())
+        ctx.worker.process_due(RFC)
+        self.assertEqual(len(ctx.store.list_requests()), 1)
+
+        ctx.worker.process_due(RFC)  # no se vuelve a mandar
+        self.assertEqual(len(ctx.store.list_requests()), 1)
+
+    def test_verify_now_answers_and_does_not_delay_the_next_check(self):
+        from types import SimpleNamespace
+
+        from PySide6.QtCore import Qt
+
+        from sat.soap_client import SatServiceError
+        from ui.pages.downloads import COLUMNS, DownloadsPage
+
+        ctx = self._direct()
+        notices = []
+        ctx.worker.notice.connect(
+            lambda text, kind: notices.append((kind, text)), Qt.ConnectionType.DirectConnection
+        )
+        yesterday = date.today() - timedelta(days=1)
+        self.gateway.request_responses.append(accepted())
+        ctx.worker.submit(RFC, logic.build_requests(
+            RFC, yesterday, yesterday, [DownloadDirection.RECEIVED], RequestType.XML
+        ))
+        before = ctx.store.list_requests()[0]
+
+        self.gateway.verify_responses += [in_progress(), in_progress(), SatServiceError("sin conexión")]
+        for _ in range(3):
+            ctx.worker.verify_now(RFC, before.request_id)
+
+        after = ctx.store.get_request(before.request_id)
+        self.assertEqual(after.next_check_at, before.next_check_at)
+        self.assertIsNotNone(after.last_check_at)
+        self.assertIn("el SAT sigue en proceso", notices[-2][1])
+        self.assertEqual(notices[-1][0], "warn")
+        self.assertIn("sin conexión", notices[-1][1])
+
+        page = DownloadsPage(ctx, SimpleNamespace(toast=None))
+        self.addCleanup(page.deleteLater)
+        page.refresh()
+        shown = page.model.item(0, COLUMNS.index("Última consulta")).text()
+        self.assertEqual(shown, f"hoy {after.last_check_at:%H:%M}")
+
+        with self.workspace.lock():
+            ctx.worker.verify_now(RFC, before.request_id)
+        self.assertIn("No se consultó", notices[-1][1])
+
+    def test_lock_of_a_closed_process_does_not_block(self):
+        import subprocess
+
+        from core.workspace import BusyError
+
+        finished_process = subprocess.Popen([sys.executable, "-c", ""])
+        finished_process.wait()
+        lock = self.workspace.lock_file
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(str(finished_process.pid), encoding="ascii")
+        self.assertFalse(self.workspace.is_busy())
+        with self.workspace.lock():
+            self.assertTrue(self.workspace.is_busy())
+            with self.assertRaises(BusyError), self.workspace.lock():
+                pass
+        self.assertFalse(lock.exists())
 
     def test_submit_runs_in_the_worker_thread(self):
         from PySide6.QtCore import QEventLoop, QTimer

@@ -28,7 +28,7 @@ Secciones:
 - **Impuestos**: cédula para llenar la declaración de IVA, retenciones de IVA e ISR e ISR por sueldos,
   por fecha de pago, comparada con el visor de nóminas y los auxiliares de Microsip. Ya presentada,
   se carga el PDF de la declaración y se compara con los XML. Criterios en `docs/impuestos.md`.
-- **Descarga automática**: hora diaria, qué bajar, estado de la tarea de Windows y bitácora.
+- **Descarga automática**: hora (de lunes a sábado), qué bajar, estado de la tarea de Windows y bitácora.
 - **Empresas y e.firma**: e.firmas guardadas (contraseña cifrada con el usuario de Windows).
 - **Configuración**: carpeta de XML.
 

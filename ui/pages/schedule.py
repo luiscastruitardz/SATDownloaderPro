@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import scheduled_task
-from sat.schedule import ScheduleSettings
+from sat.schedule import ScheduleSettings, runs_on
 from ui import logic, theme
 from ui.widgets import Card, PageHeader, run_in_background
 
@@ -63,7 +63,8 @@ class SchedulePage(QWidget):
         layout.addWidget(
             PageHeader(
                 "Descarga automática",
-                "Windows corre la descarga todos los días aunque la app esté cerrada. "
+                "Windows corre la descarga de lunes a sábado aunque la app esté cerrada; lo del "
+                "sábado y el domingo se baja el lunes. "
                 "Si la computadora estaba apagada a esa hora, corre en cuanto se encienda.",
             )
         )
@@ -114,17 +115,25 @@ class SchedulePage(QWidget):
             logic.PARTIAL: theme.AMBER,
             logic.MISSING: theme.RED,
             logic.UNCONFIRMED: theme.MUTED,
+            logic.TOMORROW: theme.MUTED,
+            logic.MONDAY: theme.MUTED,
         }
         try:
             log_text = self.ctx.workspace.log_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             log_text = ""
-        for check in logic.day_history(self.ctx.store, self.ctx.rfc, date.today(), log_text=log_text):
+        checks = logic.day_history(
+            self.ctx.store, self.ctx.rfc, date.today(), log_text=log_text,
+            scheduled=self.ctx.workspace.schedule_settings(),
+        )
+        for check in checks:
             run = QStandardItem(check.run)
             if check.run_ok is True:
                 run.setForeground(QColor(theme.GREEN))
             elif check.run_ok is False:
-                run.setForeground(QColor(theme.AMBER if "avisos" in check.run else theme.RED))
+                run.setForeground(QColor(
+                    theme.AMBER if "avisos" in check.run or logic.INTERRUPTED in check.run else theme.RED
+                ))
             else:
                 run.setForeground(QColor(theme.MUTED))
             cells = [QStandardItem(logic.fmt_date(check.day)), run]
@@ -291,7 +300,7 @@ class SchedulePage(QWidget):
             label = "Empresa" if len(settings.rfcs) == 1 else "Empresas"
             lines = [f"{label}: {', '.join(settings.rfcs)}"]
             if status.next_run:
-                lines.append(f"Próxima corrida: {logic.relative_day(status.next_run, now)}")
+                lines.append(f"Próxima corrida: {logic.next_download(status.next_run, now)}")
             if status.last_run:
                 result = {True: "terminó bien", False: f"terminó con código {status.last_result}", None: ""}[status.last_ok]
                 lines.append(f"Última corrida: {logic.relative_day(status.last_run, now)} {result}".strip())
@@ -347,7 +356,7 @@ class SchedulePage(QWidget):
 
         def done(_) -> None:
             self.window.toast.show_message(
-                f"Listo: todos los días a las {settings.hour} para {', '.join(settings.rfcs)}.", "ok"
+                f"Listo: de lunes a sábado a las {settings.hour} para {', '.join(settings.rfcs)}.", "ok"
             )
             self.refresh()
 
@@ -382,6 +391,13 @@ class SchedulePage(QWidget):
         run_in_background(job, done, lambda message: self.window.toast.show_message(message, "error", 8))
 
     def _run_now(self) -> None:
+        if not runs_on(date.today()):
+            self.window.toast.show_message(
+                "Los domingos no se descarga; lo de hoy se baja el lunes. Si lo necesita ya, "
+                "pídalo en WebService o en Descarga masiva.", "info", 8
+            )
+            return
+
         def done(_) -> None:
             self.window.toast.show_message(
                 "Corriendo en segundo plano. La bitácora se actualiza al presionar «Actualizar».", "ok"

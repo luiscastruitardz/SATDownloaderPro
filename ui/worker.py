@@ -15,10 +15,13 @@ Descripción:
 from __future__ import annotations
 
 import traceback
+from dataclasses import asdict
+from datetime import datetime
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from core.workspace import BusyError, Workspace
+from models.enums import SatRequestState
 from sat.download_flow import LastAttemptWarning, RequestLimitError, SatRejectedError
 from sat.fiel import FielError
 from sat.credential_store import CredentialError
@@ -37,6 +40,8 @@ class DownloadWorker(QObject):
         self._gateway_factory = gateway_factory
         self._store = None
         self._flows: dict[str, object] = {}
+        self._queue: list[tuple[str, object]] = []
+        """Solicitudes (empresa, parámetros) que esperan turno para mandarse."""
 
     # -- recursos del hilo ------------------------------------------------
 
@@ -63,13 +68,16 @@ class DownloadWorker(QObject):
 
     # -- operaciones ------------------------------------------------------
 
-    def _guard(self, action) -> None:
+    def _guard(self, action) -> bool:
+        """Hace el trabajo si le toca el turno; False si otro lo tiene."""
+
         self.busy.emit(True)
         try:
             with self.workspace.lock():
                 action()
         except BusyError:
             self.status.emit("La descarga automática está trabajando; se reintenta en un minuto.")
+            return False
         except (CredentialError, FielError, SatAuthenticationError, SatRejectedError) as error:
             self.notice.emit(str(error), "error")
         except Exception as error:  # cualquier otra falla se informa, no tumba la app
@@ -78,10 +86,43 @@ class DownloadWorker(QObject):
         finally:
             self.busy.emit(False)
             self.changed.emit()
+        return True
+
+    @staticmethod
+    def _same(first, second) -> bool:
+        """¿Piden lo mismo? «Hoy» cambia de hora cada vez que se presiona."""
+
+        def key(parameters):
+            values = asdict(parameters)
+            values["end"] = parameters.end.date()
+            return values
+
+        return key(first) == key(second)
 
     @Slot(str, object)
     def submit(self, rfc: str, requests: list) -> None:
-        def action():
+        for parameters in requests:
+            # Presionar dos veces no debe gastar dos solicitudes: queda la última.
+            self._queue = [
+                item for item in self._queue
+                if item[0] != rfc or not self._same(item[1], parameters)
+            ]
+            self._queue.append((rfc, parameters))
+
+        if not self._guard(self._send_queue):
+            self.notice.emit(
+                f"{len(self._queue)} solicitud(es) en espera: la descarga automática está usando "
+                "el SAT. Se envían solas en cuanto termine; no cierre la app.",
+                "warn",
+            )
+
+    def _send_queue(self) -> None:
+        while self._queue:
+            rfc = self._queue[0][0]
+            requests = [parameters for owner, parameters in self._queue if owner == rfc]
+            # Se quitan antes de mandar: si algo falla se avisa y no se repiten solas.
+            self._queue = [item for item in self._queue if item[0] != rfc]
+
             flow = self._flow(rfc)
             accepted, problems = 0, []
             for parameters in requests:
@@ -102,10 +143,10 @@ class DownloadWorker(QObject):
 
             self._process(flow)
 
-        self._guard(action)
-
     @Slot(str)
     def process_due(self, rfc: str) -> None:
+        if self._queue and not self._guard(self._send_queue):
+            return
         if not rfc:
             return
 
@@ -123,11 +164,37 @@ class DownloadWorker(QObject):
         def action():
             flow = self._flow(rfc)
             self.status.emit("Consultando al SAT…")
-            report = flow.process(request_id)
-            self._announce(report)
+            report = flow.process(request_id, manual=True)
+            self._answer(self._store.get_request(request_id), report)
             self._report_next(flow)
 
-        self._guard(action)
+        if not self._guard(action):
+            self.notice.emit(
+                "No se consultó: la descarga automática está usando el SAT. "
+                "Intente de nuevo en un minuto.",
+                "warn",
+            )
+
+    def _answer(self, request, report) -> None:
+        """Lo que contestó el SAT a «Verificar ahora», aunque no haya novedad."""
+
+        if report.new_cfdis:
+            self._announce(report)
+            return
+        checked = request.last_check_at or datetime.now()
+        text = f"Consultado a las {checked:%H:%M}: "
+        if request.state in (SatRequestState.PENDING, SatRequestState.STALLED):
+            if request.error_count:
+                self.notice.emit(text + (request.sat_message or "el SAT no respondió."), "warn")
+                return
+            text += "el SAT sigue en proceso."
+            if request.next_check_at:
+                text += f" Siguiente consulta automática: {request.next_check_at:%H:%M}."
+            self.notice.emit(text, "info")
+        elif request.state is SatRequestState.DOWNLOADED:
+            self.notice.emit(text + "descargada; no había XML nuevos.", "ok")
+        else:
+            self.notice.emit(f"{text}{request.state.label}. {request.sat_message}".strip(), "warn")
 
     def _process(self, flow) -> None:
         self.status.emit("Consultando al SAT…")

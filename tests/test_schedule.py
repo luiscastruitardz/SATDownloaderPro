@@ -6,7 +6,7 @@ import unittest
 from datetime import date, datetime
 
 from models.enums import DownloadDirection, RequestType
-from sat.schedule import ScheduleSettings, plan, previous_month
+from sat.schedule import ScheduleSettings, next_run_day, plan, previous_month
 
 RFC = "CLA240930JS9"
 
@@ -26,6 +26,16 @@ class PlanTests(unittest.TestCase):
         parameters = items[0].parameters
         self.assertEqual(parameters.direction, DownloadDirection.RECEIVED)
         self.assertEqual(parameters.request_type, RequestType.XML)
+
+    def test_monday_looks_one_more_day_back_because_sunday_does_not_run(self):
+        settings = ScheduleSettings(rfcs=[RFC], lookback_days=2)
+        days = {day: periods(plan(settings, RFC, date(2026, 12, day)))[0][0].day for day in (19, 21, 22)}
+        self.assertEqual(days, {19: 17, 21: 18, 22: 20})
+
+    def test_next_run_day_skips_sunday(self):
+        self.assertEqual(next_run_day(date(2026, 12, 18)), date(2026, 12, 19))
+        self.assertEqual(next_run_day(date(2026, 12, 19)), date(2026, 12, 21))
+        self.assertEqual(next_run_day(date(2026, 12, 20)), date(2026, 12, 21))
 
     def test_monthly_sweep_from_day_five(self):
         items = plan(ScheduleSettings(rfcs=[RFC]), RFC, date(2026, 12, 5))
