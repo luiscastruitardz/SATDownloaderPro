@@ -44,7 +44,8 @@ from reports import diot, duplicates, efos_69b, resico
 from reports.diot import ONE, ZERO, _child, _children, _date, _dec, _local
 from shared.paths import Paths
 
-FIX, REVIEW = "Corregir", "Revisar"
+FIX, REVIEW, NOTE = "Corregir", "Revisar", "OK con observaciones"
+LEVELS = (FIX, REVIEW, NOTE)
 GROUPS = {
     1: "Técnicas y de estructura", 2: "Emisor y receptor", 3: "Pago y forma de pago",
     4: "Comerciales e impuestos", 5: "Retenciones", 6: "EFOS (69-B)",
@@ -105,11 +106,11 @@ RULES: dict[str, Rule] = {
     "overpaid": Rule(3, FIX, "Los complementos suman más que la factura", "Guía de llenado del complemento de pagos", "Pida la sustitución del complemento con el importe que se pagó."),
     "complement_99": Rule(3, FIX, "Complemento con forma de pago 99", "Guía de llenado del complemento de pagos", "Pida corregir la forma de pago del complemento."),
     "pue_later": Rule(3, REVIEW, "PUE pagada en un mes posterior", "Miscelánea 2026", "Debió ser PPD. Decida si pide la sustitución."),
-    "late_complement": Rule(3, REVIEW, "Complemento emitido después del día 5", "Miscelánea 2026, regla 2.7.1.32", "Revise en qué mes acredita el IVA."),
+    "late_complement": Rule(3, NOTE, "Complemento emitido después del día 5", "Miscelánea 2026, regla 2.7.1.32", "Vuelva a descargar el visor del mes del pago: el SAT lo actualiza con este complemento. Cuando lo haga, presione «Autorizar OK»."),
     "pue_complement": Rule(3, REVIEW, "Complemento de una factura PUE", "Guía de llenado del complemento de pagos", "La factura PUE no lleva complemento: revise que no se duplique el IVA."),
     "pay_month": Rule(3, FIX, "Fecha de pago en otro mes que contabilidad", "LIVA 5, fracción III; Guía de llenado del complemento de pagos", "Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. El IVA se acredita en el mes del pago."),
     "pay_amount": Rule(3, FIX, "Importe distinto al pagado en contabilidad", "LIVA 5, fracción III; Guía de llenado del complemento de pagos", "Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento."),
-    "pay_date": Rule(3, REVIEW, "Fecha de pago distinta a contabilidad", "Guía de llenado del complemento de pagos", "Es el mismo mes. Compare con el estado de cuenta y decida si pide la sustitución o corrige el registro."),
+    "pay_date": Rule(3, NOTE, "Fecha de pago distinta a contabilidad", "Guía de llenado del complemento de pagos", "Nada: los dos son del mismo mes, que es lo que toma en cuenta el visor del SAT."),
     "pay_missing": Rule(3, REVIEW, "Complemento sin pago en contabilidad", "LIVA 5, fracción III", "Revise si falta registrar el pago o si el complemento no corresponde."),
     "pay_twice": Rule(3, REVIEW, "En contabilidad se pagó más que la factura", "LIVA 5, fracción III", "Revise si se pagó dos veces o si otro proveedor tiene una factura con el mismo folio."),
     # 4. Comerciales e impuestos
@@ -149,9 +150,10 @@ CATALOG: dict[str, tuple[str, ...]] = {
     "Falta complemento de pago": ("no_complement",),
     "Complemento repetido": ("repeated",),
     "Complemento erróneo": ("overpaid", "pay_amount", "pue_complement"),
-    "Complemento emitido después": ("late_complement",),
+    "Actualizar visor": ("late_complement",),
     "Complemento sin pago registrado": ("pay_missing",),
-    "Fecha de pago distinta": ("pay_month", "pay_date"),
+    "Fecha de pago distinta": ("pay_month",),
+    "Fecha distinta, mismo mes": ("pay_date",),
     "PUE pagada después": ("pue_later",),
     "Pago mayor a la factura": ("pay_twice",),
     "Total o IVA erróneo": ("total", "vat_math", "vat_rate"),
@@ -551,7 +553,7 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
 
     for uuid, issues in found.items():
         unique = {(issue.key, issue.text): issue for issue in issues}
-        found[uuid] = sorted(unique.values(), key=lambda issue: (issue.rule.level != FIX, ORDER[issue.key]))
+        found[uuid] = sorted(unique.values(), key=lambda issue: (LEVELS.index(issue.rule.level), ORDER[issue.key]))
     return dict(found)
 
 

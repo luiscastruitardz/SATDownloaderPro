@@ -44,10 +44,10 @@ from openpyxl import Workbook
 from reports import bank_book, diot, duplicates, efos_69b, xml_rules
 from reports.diot import MONEY, ZERO
 from reports.missing_xml import saved_metadata
-from reports.xml_rules import FIX, REVIEW, Issue, Xml
+from reports.xml_rules import FIX, NOTE, REVIEW, Issue, Xml
 
 OK, ACCEPTED, CANCELLED, UNCHECKED = "OK", "OK (aceptada)", "Cancelado", "Sin validar"
-STATES = (FIX, REVIEW, OK, ACCEPTED, CANCELLED, UNCHECKED)
+STATES = (FIX, REVIEW, NOTE, OK, ACCEPTED, CANCELLED, UNCHECKED)
 ALERTS = (FIX, REVIEW)
 RECEIVED, ISSUED = "Recibidos", "Emitidos"
 UNSORTED = "Sin clasificar"
@@ -95,7 +95,24 @@ class Row:
     def incidences(self) -> str:
         """Clasificación corta de lo que está mal, para la lista."""
 
-        return " · ".join(dict.fromkeys(issue.incidence for issue in self.issues))
+        keys = [issue.key for issue in self.issues]
+        if "late_complement" in keys:  # la fecha del mismo mes no pide nada: queda en el detalle
+            keys = [key for key in keys if key != "pay_date"]
+        return " · ".join(dict.fromkeys(xml_rules.INCIDENCE[key] for key in keys))
+
+    @property
+    def visor(self) -> set[tuple[int, int]]:
+        """Año y mes de los visores que cambian con este complemento emitido después del límite."""
+
+        if not self.xml.issued or not any(issue.key == "late_complement" for issue in self.issues):
+            return set()
+        return {(line.day.year, line.day.month) for line in self.xml.payments if self.xml.issued > xml_rules.complement_limit(line.day)}
+
+    @property
+    def alert(self) -> bool:
+        """¿Hay algo que hacer? Las observaciones del mismo mes no piden nada."""
+
+        return self.state in ALERTS or bool(self.visor)
 
     @property
     def wrong(self) -> str:
@@ -317,7 +334,7 @@ class Accepted:
         notes = [(one.get(issue.key) or all_[issue.key]).get("nota", "") for issue in row.accepted]
         row.note = "; ".join(dict.fromkeys(note for note in notes if note))
         if row.issues:
-            row.state = FIX if any(issue.rule.level == FIX for issue in row.issues) else REVIEW
+            row.state = min((issue.rule.level for issue in row.issues), key=xml_rules.LEVELS.index)
         elif row.state != CANCELLED:
             row.state = ACCEPTED if row.accepted else OK
 
@@ -459,10 +476,25 @@ def summary(rows: list[Row]) -> str:
     """«118 OK, 4 por revisar y 2 por corregir»."""
 
     count = Counter(row.state for row in rows)
-    parts = [f"{count[OK] + count[ACCEPTED]:,} OK", f"{count[REVIEW]:,} por revisar", f"{count[FIX]:,} por corregir"]
+    noted = f" ({count[NOTE]:,} con observaciones)" if count[NOTE] else ""
+    parts = [f"{count[OK] + count[ACCEPTED] + count[NOTE]:,} OK{noted}", f"{count[REVIEW]:,} por revisar", f"{count[FIX]:,} por corregir"]
     if count[CANCELLED]:
         parts.append(f"{count[CANCELLED]:,} " + ("cancelado" if count[CANCELLED] == 1 else "cancelados"))
     return ", ".join(parts[:-1]) + " y " + parts[-1]
+
+
+def visor_notice(rows: list[Row]) -> str:
+    """«Actualizar visor de octubre y noviembre de 2026: 9 complementos emitidos después.»"""
+
+    late = [row for row in rows if row.visor]
+    if not late:
+        return ""
+    years: dict[int, set[int]] = defaultdict(set)
+    for year, month in set().union(*(row.visor for row in late)):
+        years[year].add(month)
+    names = [xml_rules._join([diot.MONTHS[month - 1] for month in sorted(months)], 12) + f" de {year}" for year, months in sorted(years.items())]
+    many = "complemento emitido" if len(late) == 1 else "complementos emitidos"
+    return f"Actualizar visor de {xml_rules._join(names)}: {len(late):,} {many} después."
 
 
 def by_rule(rows: list[Row], level: str = "") -> list[tuple[str, int]]:
@@ -494,7 +526,7 @@ def warning(rows: list[Row]) -> str:
 
 COLUMNS = ("Estatus", "Qué está mal", "Detalle", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Serie", "Folio", "Folio fiscal", "Tipo", "Método", "Forma de pago",
            "Estado SAT", "Fundamento", "Qué pedir", "Nota")
-WIDTHS = (15, 34, 90, 12, 40, 16, 30, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
+WIDTHS = (22, 34, 90, 12, 40, 16, 30, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
 
 
 def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str] = ()) -> Path:
@@ -518,6 +550,7 @@ def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str
 
     _sheet(book, "Por corregir", [row for row in rows if row.state == FIX])
     _sheet(book, "Por revisar", [row for row in rows if row.state == REVIEW])
+    _sheet(book, "Con observaciones", [row for row in rows if row.state == NOTE])
     page = book.create_sheet("Qué pedir")
     diot._header(page, ["Proveedor", "RFC", "Qué está mal", "Motivo", "Qué pedir", "Facturas", "Total", "Folios"], {1: 40, 2: 16, 3: 32, 4: 48, 5: 70, 6: 10, 7: 16, 8: 90})
     asked: dict[tuple[str, str], list[Row]] = defaultdict(list)

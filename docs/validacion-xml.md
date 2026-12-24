@@ -10,6 +10,7 @@ en «XML Descargados». La app solo señala: no cancela, no rechaza y no saca fa
 | OK | Pasó todas las reglas |
 | Corregir | Incumple un requisito: hay que pedir la sustitución o el documento que falta |
 | Revisar | Puede estar bien; lo decide el contador |
+| OK con observaciones | Hay una diferencia que no cambia el mes del pago |
 | OK (aceptada) | El contador la aceptó con una nota |
 | Cancelado | Cancelada en el SAT y sin pago registrado |
 | Sin validar | Emitidos: su validación es la segunda etapa |
@@ -30,7 +31,8 @@ De cada factura PPD se compara la fecha de pago y el importe del complemento con
 
 - La fecha es la del auxiliar de bancos, tarjetas o proveedores que trae el Excel de Bancos, no la del complemento.
 - Si la factura tiene varios pagos se comparan todos, siempre que sumen lo mismo que la columna «Pagado» del control.
-- Otra fecha del mismo mes es «Revisar»; en otro mes es «Corregir», porque cambia el mes en que se acredita el IVA.
+- Otra fecha del mismo mes es «OK con observaciones»: el visor del SAT solo toma en cuenta el mes. En otro mes es «Corregir», porque cambia el mes en que se acredita el IVA.
+- Un complemento emitido después del día 5 también es «OK con observaciones», con la alerta «Actualizar visor»: el SAT lo agrega al mes del pago y hay que volver a descargar ese visor. La alerta se quita con «Autorizar OK». Si además tiene otra falla, manda el estatus de esa falla.
 - Los importes de facturas en otra moneda no se comparan; las fechas sí.
 - Al elegir una factura o un complemento, abajo se ve lo que dice cada uno, aunque coincidan.
 - Si dos complementos pagan completa la misma factura, la incidencia es «Complemento repetido» y se dice cuáles son.
@@ -78,9 +80,10 @@ exacto con sus datos, el fundamento y qué pedir. El Excel trae las dos cosas.
 | Falta complemento de pago | PPD pagada sin complemento de pago |
 | Complemento repetido | Complemento de pago repetido |
 | Complemento erróneo | Los complementos suman más que la factura; Importe distinto al pagado en contabilidad; Complemento de una factura PUE |
-| Complemento emitido después | Complemento emitido después del día 5 |
+| Actualizar visor | Complemento emitido después del día 5 |
 | Complemento sin pago registrado | Complemento sin pago en contabilidad |
-| Fecha de pago distinta | Fecha de pago en otro mes que contabilidad; Fecha de pago distinta a contabilidad |
+| Fecha de pago distinta | Fecha de pago en otro mes que contabilidad |
+| Fecha distinta, mismo mes | Fecha de pago distinta a contabilidad |
 | PUE pagada después | PUE pagada en un mes posterior |
 | Pago mayor a la factura | En contabilidad se pagó más que la factura |
 | Total o IVA erróneo | El total no cuadra; El IVA no corresponde a su tasa; Tasa de IVA inexistente |
@@ -135,11 +138,11 @@ exacto con sus datos, el fundamento y qué pedir. El Excel trae las dos cosas.
 | Los complementos suman más que la factura | Corregir | Guía de llenado del complemento de pagos | Pida la sustitución del complemento con el importe que se pagó. |
 | Complemento con forma de pago 99 | Corregir | Guía de llenado del complemento de pagos | Pida corregir la forma de pago del complemento. |
 | PUE pagada en un mes posterior | Revisar | Miscelánea 2026 | Debió ser PPD. Decida si pide la sustitución. |
-| Complemento emitido después del día 5 | Revisar | Miscelánea 2026, regla 2.7.1.32 | Revise en qué mes acredita el IVA. |
+| Complemento emitido después del día 5 | OK con observaciones | Miscelánea 2026, regla 2.7.1.32 | Vuelva a descargar el visor del mes del pago: el SAT lo actualiza con este complemento. Cuando lo haga, presione «Autorizar OK». |
 | Complemento de una factura PUE | Revisar | Guía de llenado del complemento de pagos | La factura PUE no lleva complemento: revise que no se duplique el IVA. |
 | Fecha de pago en otro mes que contabilidad | Corregir | LIVA 5, fracción III; Guía de llenado del complemento de pagos | Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. El IVA se acredita en el mes del pago. |
 | Importe distinto al pagado en contabilidad | Corregir | LIVA 5, fracción III; Guía de llenado del complemento de pagos | Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. |
-| Fecha de pago distinta a contabilidad | Revisar | Guía de llenado del complemento de pagos | Es el mismo mes. Compare con el estado de cuenta y decida si pide la sustitución o corrige el registro. |
+| Fecha de pago distinta a contabilidad | OK con observaciones | Guía de llenado del complemento de pagos | Nada: los dos son del mismo mes, que es lo que toma en cuenta el visor del SAT. |
 | Complemento sin pago en contabilidad | Revisar | LIVA 5, fracción III | Revise si falta registrar el pago o si el complemento no corresponde. |
 | En contabilidad se pagó más que la factura | Revisar | LIVA 5, fracción III | Revise si se pagó dos veces o si otro proveedor tiene una factura con el mismo folio. |
 
