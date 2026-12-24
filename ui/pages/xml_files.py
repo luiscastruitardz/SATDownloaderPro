@@ -18,6 +18,7 @@ Descripción:
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from collections import Counter
@@ -88,6 +89,26 @@ def cells(row: Row, issued: bool) -> tuple[str, ...]:
             money(row.total), row.policy, rfc, xml_review.KINDS.get(xml.kind, xml.kind), xml.series, xml.folio, xml.uuid, xml.method, xml.form, row.sat)
 
 
+def sort_rows(rows: list[Row], column: int, down: bool, issued: bool) -> list[Row]:
+    """La lista ordenada por una columna; lo que no tiene dato queda siempre al final."""
+
+    def key(row: Row):
+        if column == STATE:
+            return xml_review.STATES.index(row.state)
+        if column == DAY:
+            return row.xml.issued
+        if column == TOTAL:
+            return row.total
+        # Los números dentro del texto cuentan como números: F9 va antes que F10.
+        return [(0, int(part), "") if part.isdecimal() else (1, 0, part)
+                for part in re.split(r"(\d+)", plain(cells(row, issued)[column])) if part]
+
+    keyed = [(key(row), row) for row in rows]
+    full = [pair for pair in keyed if pair[0] is not None and pair[0] != []]
+    full.sort(key=lambda pair: pair[0], reverse=down)
+    return [row for _, row in full] + [row for value, row in keyed if value is None or value == []]
+
+
 class XmlModel(QAbstractTableModel):
     """La lista completa: solo se arman las filas que se ven, así baja sin páginas."""
 
@@ -95,6 +116,8 @@ class XmlModel(QAbstractTableModel):
         super().__init__(parent)
         self.rows: list[Row] = []
         self.issued = False
+        self.order: tuple[int, bool] | None = None
+        """Columna por la que se ordena y si es de mayor a menor; sin ella, el orden de siempre."""
 
     def show(self, rows: list[Row], issued: bool) -> None:
         self.beginResetModel()
@@ -109,7 +132,10 @@ class XmlModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802 - nombre de Qt
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return "Cliente" if section == SUPPLIER and self.issued else COLUMNS[section]
+            name = "Cliente" if section == SUPPLIER and self.issued else COLUMNS[section]
+            return f"{name}  {'▼' if self.order[1] else '▲'}" if self.order and self.order[0] == section else name
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.ToolTipRole:
+            return "Doble clic para ordenar por este título; otro doble clic invierte el orden y el tercero lo quita."
         return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -313,6 +339,8 @@ class XmlFilesPage(QWidget):
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.table.horizontalHeader().setSectionsClickable(False)  # un clic no selecciona toda la lista
+        self.table.horizontalHeader().sectionDoubleClicked.connect(self._sort_by)
         for column, width in enumerate(WIDTHS):
             self.table.setColumnWidth(column, width)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -475,7 +503,9 @@ class XmlFilesPage(QWidget):
             and (not policy or (bool(row.policy) and (row.policy == xml_review.NO_POLICY) == (policy == xml_review.NO_POLICY)))
             and (not rule or any(issue.incidence == rule for issue in row.issues)) and (not words or matches(row, words))
         ]
-        if only:
+        if self.model.order:
+            self.shown = sort_rows(self.shown, *self.model.order, self.review is not None and self.review.side == ISSUED)
+        elif only:
             self.shown.sort(key=lambda row: xml_rules.LEVELS.index(row.state))  # primero lo que hay que corregir
         if self.review:
             self.summary.setText(self._summary(rows))
@@ -514,6 +544,16 @@ class XmlFilesPage(QWidget):
         self.count.setText(f"{len(self.shown):,} comprobantes{alerts}")
         self.export.setEnabled(bool(self.shown))
         self._show_detail()
+
+    def _sort_by(self, column: int) -> None:
+        """Primero de menor a mayor (A a Z), luego al revés y al tercero vuelve al orden de siempre."""
+
+        order = self.model.order
+        if order is None or order[0] != column:
+            self.model.order = (column, False)
+        else:
+            self.model.order = None if order[1] else (column, True)
+        self._filter()
 
     def _selected(self) -> list[Row]:
         return [self.shown[index.row()] for index in self.table.selectionModel().selectedRows()]
