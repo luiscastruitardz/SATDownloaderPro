@@ -356,6 +356,47 @@ class WindowTests(unittest.TestCase):
         page._undo()
         self.assertEqual(sum(item.state == "Revisar" for item in page.review.rows), 2)
 
+    def test_xml_page_sorts_by_double_click(self):
+        from datetime import date
+        from decimal import Decimal
+
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        from ui.pages.xml_files import COLUMNS
+
+        page = self._xml_page()
+        page.alerts.setChecked(False)
+        data = (("Zeta", 9, "F10", date(2026, 11, 3)), ("Ábaco", 100, "F9", None), ("", 20, "", date(2026, 11, 1)), ("beta", 3, "F1", date(2026, 11, 2)))
+        for row, (name, total, folio, day) in zip(page.review.rows, data, strict=True):
+            row.xml.issuer_name, row.xml.total, row.xml.folio, row.xml.issued = name, Decimal(total), folio, day
+        header = page.table.horizontalHeader()
+        shown = lambda: [int(row.xml.total) for row in page.shown]  # noqa: E731
+        page._filter()
+        usual = shown()
+
+        def double_click(title: str) -> None:
+            column = COLUMNS.index(title)
+            header.setOffset(header.sectionPosition(column))
+            QTest.mouseDClick(header.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(30, header.height() // 2))
+
+        QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(30, header.height() // 2))
+        self.assertEqual((shown(), page._selected()), (usual, []))  # un solo clic no hace nada
+        double_click("Total")
+        self.assertEqual(shown(), [3, 9, 20, 100])
+        double_click("Total")
+        self.assertEqual(shown(), [100, 20, 9, 3])
+        self.assertEqual(page.model.headerData(COLUMNS.index("Total"), Qt.Orientation.Horizontal), "Total  ▼")
+        double_click("Folio")
+        self.assertEqual(shown(), [3, 100, 9, 20])  # F1, F9, F10 y sin folio
+        double_click("Fecha")
+        double_click("Fecha")
+        self.assertEqual(shown(), [9, 3, 20, 100])  # sin fecha, al final aunque sea al revés
+        page._filter(keep_place=True)
+        self.assertEqual(shown(), [9, 3, 20, 100])  # el orden se conserva al filtrar o autorizar
+        double_click("Fecha")
+        self.assertEqual((shown(), page.model.order), (usual, None))
+
     def test_xml_page_summary_and_issued(self):
         from PySide6.QtCore import Qt
 

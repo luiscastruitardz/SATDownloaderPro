@@ -17,6 +17,11 @@ en «XML Descargados». La app solo señala: no cancela, no rechaza y no saca fa
 
 El estatus se vuelve a calcular en cada lectura, porque cambia con los pagos, las cancelaciones y la lista 69-B.
 
+## Ordenar la lista
+
+Doble clic en un título ordena por esa columna; otro doble clic invierte el orden y el tercero lo quita. El orden se conserva al
+cambiar de mes o de filtro, y el Excel sale igual que la lista.
+
 ## Autorizar OK
 
 El botón «Autorizar OK» pide una nota y deja la factura como «OK (aceptada)».
