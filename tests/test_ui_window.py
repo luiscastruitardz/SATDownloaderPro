@@ -369,8 +369,10 @@ class WindowTests(unittest.TestCase):
         buttons = (page.accept_rows, page.undo, page.open_file)
         self.assertEqual([button.text() for button in buttons], ["Autorizar OK", "Quitar aceptación", "Ver archivo xml"])
         self.assertEqual(sorted(buttons, key=lambda button: button.x()), list(buttons))
-        self.assertEqual(page.accept_rows.x(), page.state.x())  # alineados a los filtros
-        self.assertTrue(page.state.y() < page.accept_rows.y() < page.table.y())
+        # Una sola línea: los filtros y después los botones, sin salirse de la ventana.
+        self.assertGreater(page.accept_rows.x(), page.method.geometry().right())
+        self.assertAlmostEqual(page.accept_rows.geometry().center().y(), page.method.geometry().center().y(), delta=2)
+        self.assertLessEqual(page.open_file.geometry().right(), page.table.geometry().right())
         page.issued.setChecked(True)
         self._wait(lambda: page.review is not None and page.review.side == "Emitidos")
         self.assertEqual((page.model.rowCount(), page.alerts.isChecked()), (0, False))

@@ -57,6 +57,8 @@ from ui.widgets import Card, PageHeader, run_in_background
 
 ALL = "Todos"
 WITH_POLICY = "Con póliza"
+FILTER_ROOM = 50
+"""Orillas y flecha de cada filtro."""
 COMPARED_LINES = 6
 """Comparaciones contra contabilidad que se muestran abajo de la lista."""
 STATE, WRONG, DAY, SUPPLIER, TOTAL, POLICY = range(6)
@@ -257,21 +259,22 @@ class XmlFilesPage(QWidget):
     def _list_card(self) -> Card:
         card = Card(padding=16)
         tools = QHBoxLayout()
-        tools.setSpacing(8)
+        tools.setSpacing(6)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar folio fiscal, RFC, nombre, folio o concepto")
         self.search.setClearButtonEnabled(True)
         self.state, self.rule, self.policy, self.kind, self.sat, self.method = (QComboBox() for _ in range(6))
         for box, first, values in (
-            (self.state, "Estatus: todos", xml_review.STATES), (self.kind, "Tipo: todos", xml_review.KINDS.values()),
-            (self.sat, "SAT: todos", (xml_review.VALID, xml_review.CANCELLED, xml_review.NO_METADATA)), (self.method, "Método: todos", ("PUE", "PPD")),
-            (self.policy, "Póliza: todas", (WITH_POLICY, xml_review.NO_POLICY)),
+            (self.state, "Estatus", xml_review.STATES), (self.kind, "Tipo", xml_review.KINDS.values()),
+            (self.sat, "SAT", (xml_review.VALID, xml_review.CANCELLED, xml_review.NO_METADATA)), (self.method, "Método", ("PUE", "PPD")),
+            (self.policy, "Póliza", (WITH_POLICY, xml_review.NO_POLICY)),
         ):
             box.addItem(first, "")
             for value in values:
                 box.addItem(value, value)
-        self.rule.addItem("Qué está mal: todo", "")
-        self.rule.setMinimumWidth(150)
+        self.rule.addItem("Qué está mal", "")
+        self.rule.view().setMinimumWidth(270)  # la lista abierta muestra los nombres completos
+        self.rule.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.search.setMinimumWidth(180)
         self.alerts = QCheckBox("Solo con alertas")
         self.alerts.setChecked(True)
@@ -282,12 +285,10 @@ class XmlFilesPage(QWidget):
         finder.addWidget(self.alerts)
         card.body.addLayout(finder)
         for widget in (self.state, self.rule, self.policy, self.kind, self.sat, self.method):
+            # Se angostan hasta su nombre para que todo quepa en una sola línea.
+            widget.setMinimumWidth(widget.fontMetrics().horizontalAdvance(widget.itemText(0)) + FILTER_ROOM)
+            widget.setToolTip(f"Filtrar por {widget.itemText(0)}")
             tools.addWidget(widget)
-        tools.addStretch()
-        card.body.addLayout(tools)
-        # Debajo de los filtros: en el mismo renglón no caben en una ventana de 1,500 puntos.
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
         self.accept_rows = QPushButton("Autorizar OK")
         self.accept_rows.setObjectName("primary")
         self.accept_rows.setToolTip("Autoriza las facturas seleccionadas: su estatus pasa a «OK (aceptada)».")
@@ -297,9 +298,9 @@ class XmlFilesPage(QWidget):
         self.undo.clicked.connect(self._undo)
         self.open_file.clicked.connect(self._open_file)
         for button in (self.accept_rows, self.undo, self.open_file):
-            actions.addWidget(button)
-        actions.addStretch()
-        card.body.addLayout(actions)
+            tools.addWidget(button)
+        tools.addStretch()
+        card.body.addLayout(tools)
 
         self.model = XmlModel(self)
         self.table = QTableView()
@@ -447,7 +448,7 @@ class XmlFilesPage(QWidget):
         used = {issue.incidence for row in self.review.rows for issue in row.issues}
         self.rule.blockSignals(True)
         self.rule.clear()
-        self.rule.addItem("Qué está mal: todo", "")
+        self.rule.addItem("Qué está mal", "")
         for name in xml_rules.CATALOG:
             if name in used:
                 self.rule.addItem(name, name)
