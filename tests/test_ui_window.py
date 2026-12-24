@@ -8,12 +8,17 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
+
+import requests
 
 try:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QThreadPool
     from PySide6.QtWidgets import QApplication
 except ImportError:  # pragma: no cover
     QApplication = None
@@ -39,6 +44,7 @@ class WindowTests(unittest.TestCase):
 
         self._temp = tempfile.TemporaryDirectory()
         self.addCleanup(self._temp.cleanup)  # se registra primero: corre al final
+        self.addCleanup(QThreadPool.globalInstance().waitForDone, 15_000)
         root = Path(self._temp.name)
         self.workspace = Workspace(
             database_file=root / "data" / "prueba.db",
@@ -56,6 +62,12 @@ class WindowTests(unittest.TestCase):
 
         self.gateway = FakeGateway()
         self.gateway.rfc = RFC
+
+        # Ni los Documentos del usuario ni las listas del SAT.
+        for patch in (mock.patch("core.xml_service.documents", return_value=root / "Documentos"),
+                      mock.patch("reports.efos_69b.requests.get", side_effect=requests.ConnectionError)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
         # Nunca consultar al Programador de tareas real desde las pruebas.
         self._status = scheduled_task.status
@@ -276,6 +288,111 @@ class WindowTests(unittest.TestCase):
             self.app.processEvents()
         self.assertEqual(window.stack.currentIndex(), len(SECTIONS) - 1)
         window.close()
+
+    # -- XML Descargados -----------------------------------------------
+
+    def _wait(self, ready, seconds=15):
+        limit = time.monotonic() + seconds
+        while not ready() and time.monotonic() < limit:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(ready(), "no terminó a tiempo")
+
+    def _xml_page(self, count=3):
+        from tests.test_xml_review import PERSON, U, invoice
+        from ui.pages.xml_files import XmlFilesPage
+
+        folder = self.workspace.cfdi_folder / "Recibidos" / RFC / "2026-11"
+        folder.mkdir(parents=True)
+        for index in range(1, count + 1):
+            text = invoice(U[index], PERSON, key="80121600", subtotal=f"{index}00.00", vat=f"{index * 16}.00", form="99" if index == 1 else None)
+            (folder / f"{U[index]}.xml").write_text(text, encoding="utf-8")
+        (folder / f"{U[20]}.xml").write_text(invoice(U[20], subtotal="777.00", vat="124.32"), encoding="utf-8")
+        page = XmlFilesPage(self._context(), None)
+        self.addCleanup(page.deleteLater)
+        page.year.addItem("2026", 2026)
+        page.show()
+        page.refresh()
+        page.year.setCurrentIndex(page.year.findData(2026))
+        self._wait(lambda: page.review is not None and not page._loading)
+        return page
+
+    def test_xml_page_filters_and_accepts(self):
+        from ui.pages.xml_files import COLUMNS
+
+        page = self._xml_page()
+        self.assertEqual(COLUMNS[:5], ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total"))
+        self.assertEqual(page.model.rowCount(), 3)  # abre con lo que tiene alertas
+        states = [page.model.index(row, 0).data() for row in range(3)]
+        self.assertEqual(sorted(states), ["Corregir", "Revisar", "Revisar"])
+        page.alerts.setChecked(False)
+        self.assertEqual(page.model.rowCount(), 4)
+        page.search.setText("777")  # no es un dato que se busque
+        page._filter()
+        self.assertEqual(page.model.rowCount(), 0)
+        page.search.setText("proveedor bbb")
+        page._filter()
+        self.assertEqual((page.model.index(0, 0).data(), page.model.index(0, 2).data()), ("OK", "jue 05/11/2026"))
+        page.search.clear()
+        page.review.rows[0].policy, page.review.rows[1].policy = "Sin póliza", "C 7 (nov)"
+        page.alerts.setChecked(True)
+        page.policy.setCurrentIndex(page.policy.findData("Sin póliza"))  # manda sobre «Solo con alertas»
+        self.assertEqual(page.shown, page.review.rows[:1])
+        page.policy.setCurrentIndex(page.policy.findData("Con póliza"))
+        self.assertEqual(page.shown, page.review.rows[1:2])
+        page.policy.setCurrentIndex(0)
+        page.alerts.setChecked(False)
+        page.rule.setCurrentIndex(page.rule.findData("Forma de pago errónea"))
+        self.assertEqual(page.model.rowCount(), 1)
+        page.table.selectRow(0)
+        self.assertEqual(page.model.index(0, 1).data(), "Forma de pago errónea · Falta retención")  # en la lista, la clasificación
+        self.assertIn("PUE con forma de pago 99: dice que ya está pagada", page.detail.text())  # abajo, el motivo
+        self.assertIn("Fundamento: Miscelánea 2026", page.detail.text())
+        row, = page._selected()
+        page.rule.setCurrentIndex(0)
+        page.save_accepted([row], "Venden refacciones", supplier=True)
+        self.assertEqual({item.state for item in page.review.rows}, {"OK", "OK (aceptada)"})
+        page.table.selectRow([item.xml.uuid for item in page.shown].index(row.xml.uuid))
+        page._undo()
+        self.assertEqual(sum(item.state == "Revisar" for item in page.review.rows), 2)
+
+    def test_xml_page_summary_and_issued(self):
+        from PySide6.QtCore import Qt
+
+        page = self._xml_page()
+        self.assertEqual([page.months.item(row).text() for row in range(page.months.count())], ["Todo el año", "Noviembre"])
+        self.assertIn("4 XML: 1 OK", page.summary.text())
+        self.assertIn("3 con alerta: 1 por corregir y 2 por revisar", page.summary.text())
+        self.assertIsNone(page.model.index(0, 0).data(Qt.ItemDataRole.BackgroundRole))
+        page.resize(1200, 900)
+        self.app.processEvents()
+        buttons = (page.accept_rows, page.undo, page.open_file)
+        self.assertEqual([button.text() for button in buttons], ["Autorizar OK", "Quitar aceptación", "Ver archivo xml"])
+        self.assertEqual(sorted(buttons, key=lambda button: button.x()), list(buttons))
+        # Una sola línea: los filtros y después los botones, sin salirse de la ventana.
+        self.assertGreater(page.accept_rows.x(), page.method.geometry().right())
+        self.assertAlmostEqual(page.accept_rows.geometry().center().y(), page.method.geometry().center().y(), delta=2)
+        self.assertLessEqual(page.open_file.geometry().right(), page.table.geometry().right())
+        page.issued.setChecked(True)
+        self._wait(lambda: page.review is not None and page.review.side == "Emitidos")
+        self.assertEqual((page.model.rowCount(), page.alerts.isChecked()), (0, False))
+        self.assertIn("segunda etapa", page.summary.text())
+
+    def test_new_files_are_validated_and_announced(self):
+        from tests.test_xml_review import U, invoice
+
+        ctx = self._context()
+        notices, finished_ = [], []
+        ctx.notice.connect(lambda text, kind: notices.append((text, kind)))
+        ctx.xml_validated.connect(finished_.append)
+        folder = ctx.workspace.cfdi_folder / "Recibidos" / RFC / "2026-11"
+        folder.mkdir(parents=True)
+        since = time.time() - 1
+        (folder / f"{U[1]}.xml").write_text(invoice(U[1]), encoding="utf-8")
+        (folder / f"{U[2]}.xml").write_text(invoice(U[2], form="99"), encoding="utf-8")
+        ctx.worker.downloaded.emit(RFC, since)  # así avisa el WebService
+        self._wait(lambda: finished_)
+        self.assertEqual(notices, [("2 XML nuevos validados: 1 OK, 0 por revisar y 1 por corregir. Véalos en «XML Descargados».", "warn")])
 
 
 if __name__ == "__main__":

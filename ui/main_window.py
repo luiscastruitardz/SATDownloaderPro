@@ -42,12 +42,14 @@ from ui.pages.reports import ReportsPage
 from ui.pages.schedule import SchedulePage
 from ui.pages.settings import SettingsPage
 from ui.pages.taxes import TaxesPage
+from ui.pages.xml_files import XmlFilesPage
 from ui.widgets import Toast
 
 SECTIONS = (
     ("home", "Panel", DashboardPage),
     ("download", "Descarga masiva", PortalPage),
     ("cloud", "WebService", DownloadsPage),
+    ("xml", "XML Descargados", XmlFilesPage),
     ("report", "Reportes", ReportsPage),
     ("diot", "DIOT", DiotPage),
     ("taxes", "Impuestos", TaxesPage),

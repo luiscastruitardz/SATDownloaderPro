@@ -43,7 +43,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reports import diot, resico, tax_return, tax_sources, taxes, vat_check
+from core import xml_service
+from reports import diot, resico, tax_return, tax_sources, taxes, vat_check, xml_review
 from ui import logic, theme
 from ui.pages.diot import _item, _table, bank_file, bank_text, diot_folder, money
 from ui.pages.taxes import MISMATCHES, store_returns, taxes_folder
@@ -69,6 +70,7 @@ class VatCheckDialog(QDialog):
         self.source: taxes.Taxes | None = None
         self.found: dict[str, list[taxes.Mismatch]] = {}
         self.resico: list[resico.Row] = []
+        self.xml_warning = ""
         self.result: vat_check.Check | None = None
         self._loading = False
         self.setWindowTitle(f"Validar IVA · {self.rfc}")
@@ -204,7 +206,12 @@ class VatCheckDialog(QDialog):
 
         def work():
             source = vat_check.prepare(base, self.rfc, month, book or None, folder, books, company, sheet)
-            return source, vat_check.differences(source), resico.of_month(source.sheet)
+            try:
+                review = xml_service.review(self.ctx.workspace, self.rfc, xml_review.RECEIVED, int(month[:4]))
+                warning = xml_review.warning(xml_review.of_worksheet(review, source.sheet))
+            except Exception as error:  # noqa: BLE001 - la comparación sigue sirviendo sin este aviso
+                warning = f"No se pudieron validar los XML del mes: {error}"
+            return source, vat_check.differences(source), resico.of_month(source.sheet), warning
 
         def finish() -> None:
             self._loading = False
@@ -216,7 +223,7 @@ class VatCheckDialog(QDialog):
             if month != self.month_key():
                 self._say("Cambió el mes: presione «Validar».", theme.AMBER)
                 return
-            self.source, self.found, self.resico = value
+            self.source, self.found, self.resico, self.xml_warning = value
             self._say("Listo.", theme.GREEN)
             self._compare()
 
@@ -242,7 +249,8 @@ class VatCheckDialog(QDialog):
         if self.source is not None:
             declared = (vat_check.load_draft(self._folder(), self.month_key()) if before
                         else vat_check.declared_amounts(presented) if presented else {})
-            self.result = vat_check.check(self.source, declared, None if before else presented, found=self.found, resico_rows=self.resico)
+            self.result = vat_check.check(self.source, declared, None if before else presented, found=self.found, resico_rows=self.resico,
+                                          xml_warning=self.xml_warning)
         self._show(before)
 
     def _show(self, before: bool) -> None:

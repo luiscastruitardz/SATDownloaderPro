@@ -1,0 +1,3 @@
+Hojas de estilo públicas del SAT para formar la cadena original de un CFDI 4.0
+(http://www.sat.gob.mx/sitio_internet/cfd/4/cadenaoriginal_4_0/). Se guardan aquí
+para comprobar el sello del emisor sin conexión a internet.

@@ -219,6 +219,9 @@ class VatCheckTests(unittest.TestCase):
                 mock.patch("ui.pages.taxes.taxes_folder", lambda rfc: folder), \
                 mock.patch.object(page, "diot_folder", lambda rfc: self.base / "DIOT"), \
                 mock.patch("ui.pages.taxes.tax_return.read_return", lambda name: declaration()), \
+                mock.patch.object(page.xml_service, "review"), \
+                mock.patch.object(page.xml_review, "of_worksheet"), \
+                mock.patch.object(page.xml_review, "warning", return_value="2 factura(s) por corregir"), \
                 mock.patch.object(page.os, "startfile", create=True) as opened:
             dialog = page.VatCheckDialog(ctx, MONTH)
             self.assertEqual((dialog.month.currentText(), dialog.year.currentText(), dialog.mode.currentText()),
@@ -231,6 +234,7 @@ class VatCheckTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertIsNotNone(dialog.result, dialog.status.text())
             self.assertEqual(self.states(dialog.result)["iva_cobrado"], vat_check.NO_AMOUNT)
+            self.assertIn("2 factura(s) por corregir", dialog.result.pending)
 
             # Antes de presentar: se escribe el importe y se guarda.
             dialog.table.item(0, page.AMOUNT).setText("640")

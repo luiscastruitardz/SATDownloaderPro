@@ -21,6 +21,8 @@ Secciones:
   Recibidos/Emitidos, XML o Metadata. Los periodos largos se parten por mes. Avisa antes de
   usar la segunda y última oportunidad que da el SAT con los mismos datos. La app verifica
   y descarga sola cada pocos minutos.
+- **XML Descargados**: recibidos y emitidos por mes, con buscador y filtros. Cada recibido se valida al
+  descargarse: «OK», o qué está mal, con su fundamento y qué pedir. Reglas en `docs/validacion-xml.md`.
 - **Reportes**: Excel de complementos de pago y de retenciones (PUE por emisión, PPD por pago),
   con el resumen mensual en pantalla.
   También avisa de posibles facturas duplicadas entre proveedores (`docs/facturas-duplicadas.md`).

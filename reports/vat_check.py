@@ -244,10 +244,11 @@ def differences(source: Taxes) -> dict[str, list[Mismatch]]:
 
 
 def check(source: Taxes, declared: dict[str, Decimal], presented: TaxReturn | None = None, today: date | None = None,
-          found: dict[str, list[Mismatch]] | None = None, resico_rows: list[resico.Row] | None = None) -> Check:
+          found: dict[str, list[Mismatch]] | None = None, resico_rows: list[resico.Row] | None = None, xml_warning: str = "") -> Check:
     """
     Compara lo declarado del mes. Con presented=None son los importes que se
     van a declarar; found y resico_rows evitan volver a calcular lo que no cambia.
+    xml_warning es lo que está por corregir en los XML del mes.
     """
 
     result = Check(source.rfc, source.month, presented, differences=differences(source) if found is None else found)
@@ -276,7 +277,7 @@ def check(source: Taxes, declared: dict[str, Decimal], presented: TaxReturn | No
         if all(abs(ten.declared - pesos(value)) <= TOLERANCE for value in sums):
             ten.state = low.state = TOGETHER
     result.notes = _notes(source, result, declared)
-    result.pending = _pending(source, result, today or date.today())
+    result.pending = [*_pending(source, result, today or date.today()), *([xml_warning] if xml_warning else [])]
     return result
 
 
