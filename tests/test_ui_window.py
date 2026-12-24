@@ -365,7 +365,7 @@ class WindowTests(unittest.TestCase):
         page.resize(1200, 900)
         self.app.processEvents()
         buttons = (page.accept_rows, page.undo, page.open_file)
-        self.assertEqual([button.text() for button in buttons], ["Aceptar con nota…", "Quitar aceptación", "Ver archivo xml"])
+        self.assertEqual([button.text() for button in buttons], ["Autorizar OK", "Quitar aceptación", "Ver archivo xml"])
         self.assertEqual(sorted(buttons, key=lambda button: button.x()), list(buttons))
         self.assertEqual(page.accept_rows.x(), page.state.x())  # alineados a los filtros
         self.assertTrue(page.state.y() < page.accept_rows.y() < page.table.y())

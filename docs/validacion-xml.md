@@ -16,7 +16,9 @@ en «XML Descargados». La app solo señala: no cancela, no rechaza y no saca fa
 
 El estatus se vuelve a calcular en cada lectura, porque cambia con los pagos, las cancelaciones y la lista 69-B.
 
-## Aceptar con nota
+## Autorizar OK
+
+El botón «Autorizar OK» pide una nota y deja la factura como «OK (aceptada)».
 
 Lo que dice «Revisar» se puede aceptar para una factura o para todas las del proveedor, incluidas las que lleguen.
 Lo que dice «Corregir» se acepta factura por factura. Si después aparece otra falla, la factura vuelve a salir.

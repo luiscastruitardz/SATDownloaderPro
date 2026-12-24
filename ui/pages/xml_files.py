@@ -130,13 +130,13 @@ class AcceptDialog(QDialog):
 
     def __init__(self, rows: list[Row], parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Aceptar")
+        self.setWindowTitle("Autorizar OK")
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 22)
         layout.setSpacing(12)
         one = f"la factura de {rows[0].xml.issuer_name or rows[0].xml.path.name}" if len(rows) == 1 else f"{len(rows)} facturas"
-        text = QLabel(f"Va a aceptar {one}:")
+        text = QLabel(f"Va a autorizar {one}:")
         text.setWordWrap(True)
         layout.addWidget(text)
         reasons = QLabel("\n".join(f"• {name} ({count})" for name, count in xml_review.by_rule(rows)))
@@ -144,15 +144,15 @@ class AcceptDialog(QDialog):
         reasons.setWordWrap(True)
         layout.addWidget(reasons)
         self.note = QLineEdit()
-        self.note.setPlaceholderText("Por qué se acepta (por ejemplo: es refacción, no servicio)")
+        self.note.setPlaceholderText("Por qué se autoriza (por ejemplo: es refacción, no servicio)")
         layout.addWidget(self.note)
         names = sorted({row.xml.issuer_name for row in rows if any(issue.rule.level == xml_rules.REVIEW for issue in row.issues)})
-        self.supplier = QCheckBox("Aceptar igual las demás facturas de " + (names[0] if len(names) == 1 else "esos proveedores") + ", también las que lleguen")
-        self.supplier.setToolTip("Solo para lo que dice «Revisar». Lo que dice «Corregir» se acepta factura por factura.")
+        self.supplier = QCheckBox("Autorizar igual las demás facturas de " + (names[0] if len(names) == 1 else "esos proveedores") + ", también las que lleguen")
+        self.supplier.setToolTip("Solo para lo que dice «Revisar». Lo que dice «Corregir» se autoriza factura por factura.")
         self.supplier.setVisible(bool(names))
         layout.addWidget(self.supplier)
         buttons = QDialogButtonBox()
-        self.accept_button = buttons.addButton("Aceptar", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.accept_button = buttons.addButton("Autorizar OK", QDialogButtonBox.ButtonRole.AcceptRole)
         self.accept_button.setObjectName("primary")
         self.accept_button.setEnabled(False)
         buttons.addButton("Cancelar", QDialogButtonBox.ButtonRole.RejectRole)
@@ -287,7 +287,7 @@ class XmlFilesPage(QWidget):
         # Debajo de los filtros: en el mismo renglón no caben en una ventana de 1,500 puntos.
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.accept_rows = QPushButton("Aceptar con nota…")
+        self.accept_rows = QPushButton("Autorizar OK")
         self.accept_rows.setObjectName("primary")
         self.accept_rows.setToolTip("Autoriza las facturas seleccionadas: su estatus pasa a «OK (aceptada)».")
         self.undo = QPushButton("Quitar aceptación")
@@ -548,7 +548,7 @@ class XmlFilesPage(QWidget):
                 if supplier:
                     accepted.accept(row, note, supplier=True)
 
-        self._change(change, f"{len(rows)} factura(s) aceptada(s).")
+        self._change(change, f"{len(rows)} factura(s) autorizada(s).")
 
     def _undo(self) -> None:
         rows = [row for row in self._selected() if row.accepted]
