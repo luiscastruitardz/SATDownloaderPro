@@ -362,6 +362,13 @@ class WindowTests(unittest.TestCase):
         self.assertIn("4 XML: 1 OK", page.summary.text())
         self.assertIn("3 con alerta: 1 por corregir y 2 por revisar", page.summary.text())
         self.assertIsNone(page.model.index(0, 0).data(Qt.ItemDataRole.BackgroundRole))
+        page.resize(1200, 900)
+        self.app.processEvents()
+        buttons = (page.accept_rows, page.undo, page.open_file)
+        self.assertEqual([button.text() for button in buttons], ["Aceptar con nota…", "Quitar aceptación", "Ver archivo xml"])
+        self.assertEqual(sorted(buttons, key=lambda button: button.x()), list(buttons))
+        self.assertEqual(page.accept_rows.x(), page.state.x())  # alineados a los filtros
+        self.assertTrue(page.state.y() < page.accept_rows.y() < page.table.y())
         page.issued.setChecked(True)
         self._wait(lambda: page.review is not None and page.review.side == "Emitidos")
         self.assertEqual((page.model.rowCount(), page.alerts.isChecked()), (0, False))

@@ -284,6 +284,21 @@ class XmlFilesPage(QWidget):
             tools.addWidget(widget)
         tools.addStretch()
         card.body.addLayout(tools)
+        # Debajo de los filtros: en el mismo renglón no caben en una ventana de 1,500 puntos.
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.accept_rows = QPushButton("Aceptar con nota…")
+        self.accept_rows.setObjectName("primary")
+        self.accept_rows.setToolTip("Autoriza las facturas seleccionadas: su estatus pasa a «OK (aceptada)».")
+        self.undo = QPushButton("Quitar aceptación")
+        self.open_file = QPushButton("Ver archivo xml")
+        self.accept_rows.clicked.connect(self._accept)
+        self.undo.clicked.connect(self._undo)
+        self.open_file.clicked.connect(self._open_file)
+        for button in (self.accept_rows, self.undo, self.open_file):
+            actions.addWidget(button)
+        actions.addStretch()
+        card.body.addLayout(actions)
 
         self.model = XmlModel(self)
         self.table = QTableView()
@@ -311,19 +326,6 @@ class XmlFilesPage(QWidget):
         self.detail.setTextFormat(Qt.TextFormat.RichText)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card.body.addWidget(self.detail)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        self.accept_rows = QPushButton("Aceptar con nota…")
-        self.accept_rows.setObjectName("primary")
-        self.undo = QPushButton("Quitar aceptación")
-        self.open_file = QPushButton("Ver archivo")
-        self.accept_rows.clicked.connect(self._accept)
-        self.undo.clicked.connect(self._undo)
-        self.open_file.clicked.connect(self._open_file)
-        actions.addStretch()
-        for button in (self.open_file, self.undo, self.accept_rows):
-            actions.addWidget(button)
-        card.body.addLayout(actions)
         return card
 
     # -- cargar --------------------------------------------------------
