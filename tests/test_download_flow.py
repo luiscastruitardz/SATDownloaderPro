@@ -200,6 +200,20 @@ class DownloadFlowTests(unittest.TestCase):
             2,
         )
 
+    def test_a_period_used_up_in_the_sat_is_remembered(self):
+        self.gateway.request_responses.append(
+            RequestResponse(success=False, status_code="5002", message="Se han agotado")
+        )
+        with self.assertRaises(SatRejectedError):
+            self.flow.request(self.params())
+
+        self.assertEqual(self.flow.uses_left(self.params()), 0)
+        with self.assertRaises(RequestLimitError):
+            self.flow.request(self.params(), confirm_last_attempt=True)
+        self.assertEqual(len(self.gateway.calls), 1)  # al SAT solo se le preguntó una vez
+
+        self.assertEqual(self.flow.uses_left(self.params(end=datetime(2026, 12, 13, 23, 59, 59))), 2)
+
     def test_rejected_request_is_not_registered(self):
         self.gateway.request_responses.append(
             RequestResponse(success=False, status_code="5005", message="Duplicada")

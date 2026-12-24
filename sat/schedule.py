@@ -16,6 +16,9 @@ Descripción:
     - Repaso mensual: a partir del día indicado (por defecto el 5), el mes
       anterior completo, una sola vez.
 
+    - Los domingos no se descarga. El lunes pide un día más hacia atrás,
+      para que el viernes no pierda la segunda revisión que tenía en domingo.
+
     Se hace lo mismo para cada empresa elegida (cada una con su e.firma).
 
     Nunca repite unos parámetros que ya se pidieron: el SAT solo los acepta
@@ -105,6 +108,19 @@ def previous_month(today: date) -> tuple[date, date]:
     return last.replace(day=1), last
 
 
+def runs_on(day: date) -> bool:
+    """¿Ese día corre la descarga programada? Todos menos el domingo."""
+
+    return day.weekday() != 6
+
+
+def next_run_day(day: date) -> date:
+    """Primer día posterior en que corre la descarga: ahí se baja lo de `day`."""
+
+    following = day + timedelta(days=1)
+    return following if runs_on(following) else following + timedelta(days=1)
+
+
 def plan(
     settings: ScheduleSettings,
     rfc: str,
@@ -127,7 +143,8 @@ def plan(
         direction = DownloadDirection(direction_value)
         kind = RequestType(kind_value)
 
-        start_day = today - timedelta(days=settings.lookback_days)
+        lookback = settings.lookback_days + (0 if runs_on(yesterday) else 1)
+        start_day = today - timedelta(days=lookback)
         previous = last_end.get((direction_value, kind_value))
 
         if previous is not None:

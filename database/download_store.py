@@ -95,6 +95,13 @@ _SCHEMA = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS exhausted_requests
+    (
+        fingerprint     TEXT PRIMARY KEY,
+        noted_at        TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS scheduled_runs
     (
         run_id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,6 +282,20 @@ class DownloadStore:
             (fingerprint,),
         ).fetchone()
         return int(row[0])
+
+    def mark_exhausted(self, fingerprint: str, now: datetime) -> None:
+        """El SAT avisó que ya no acepta estos parámetros (aunque aquí no conste por qué)."""
+
+        with self._connection:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO exhausted_requests (fingerprint, noted_at) VALUES (?, ?)",
+                (fingerprint, _text(now)),
+            )
+
+    def is_exhausted(self, fingerprint: str) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM exhausted_requests WHERE fingerprint = ?", (fingerprint,)
+        ).fetchone() is not None
 
     def latest_end(
         self,

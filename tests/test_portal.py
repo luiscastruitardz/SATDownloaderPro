@@ -341,6 +341,45 @@ class DownloadPeriodTests(unittest.TestCase):
         self.assertEqual(yesterday.run, "No corrió")
         self.assertEqual(yesterday.received, logic.MISSING)
 
+    def test_day_history_tells_what_comes_tomorrow_and_what_was_cut(self):
+        from sat.schedule import ScheduleSettings
+        from ui import logic
+
+        settings = ScheduleSettings(rfcs=[RFC], kinds=[("RECIBIDOS", "XML")])
+
+        def history(today, scheduled=settings, days=3):
+            now = datetime(today.year, today.month, today.day, 12, 30)
+            return logic.day_history(
+                self.store, RFC, today, now=now, days=days, scheduled=scheduled
+            )
+
+        self.store.start_scheduled_run(RFC, datetime(2026, 12, 16, 8, 35))
+        self.store.start_scheduled_run(RFC, datetime(2026, 12, 17, 8, 35))
+
+        thursday, wednesday, _ = history(date(2026, 12, 17))
+        self.assertEqual(thursday.received, logic.TOMORROW)
+        self.assertEqual(thursday.issued, logic.MISSING)  # emitidos no está programado
+        self.assertEqual(thursday.run, "08:35 · Corriendo")
+        self.assertEqual(wednesday.run, "08:35 · Interrumpida")
+        self.assertIs(wednesday.run_ok, False)
+        self.assertEqual(wednesday.received, logic.MISSING)
+
+        # Sin descarga programada nadie lo va a bajar mañana.
+        self.assertEqual(history(date(2026, 12, 17), None)[0].received, logic.MISSING)
+
+        # Sábado: el domingo no descarga, así que llega el lunes.
+        self.assertEqual(history(date(2026, 12, 19))[0].received, logic.MONDAY)
+
+        sunday, saturday, friday = history(date(2026, 12, 20))
+        self.assertEqual((sunday.received, saturday.received), (logic.TOMORROW, logic.TOMORROW))
+        self.assertEqual(sunday.run, "Domingo, no descarga")
+        self.assertEqual(friday.received, logic.MISSING)
+
+        # Windows anuncia el domingo; la app, el lunes.
+        self.assertEqual(
+            logic.next_download(datetime(2026, 12, 20, 8, 35), datetime(2026, 12, 20, 7, 0)), "mañana 08:35"
+        )
+
     def test_runs_before_the_table_come_from_the_log(self):
         from ui import logic
 

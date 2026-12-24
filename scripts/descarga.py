@@ -52,7 +52,7 @@ from reports import issued_payments_excel  # noqa: E402
 from reports.payments_excel import collect_payments, write_excel  # noqa: E402
 from sat.credential_store import CredentialError, CredentialStore  # noqa: E402
 from sat.request_manager import DownloadParameters  # noqa: E402
-from sat.schedule import ScheduleSettings, plan  # noqa: E402
+from sat.schedule import ScheduleSettings, plan, runs_on  # noqa: E402
 from sat.sat_gateway import SatAuthenticationError, SatGateway  # noqa: E402
 from sat.soap_client import SatServiceError  # noqa: E402
 from sat.xml_organizer import XmlOrganizer  # noqa: E402
@@ -443,7 +443,7 @@ def cmd_programar(args: argparse.Namespace) -> None:
 
     _powershell(scheduled_task.task_script(settings.hour))
 
-    print(f"Descarga programada todos los días a las {settings.hour}.")
+    print(f"Descarga programada de lunes a sábado a las {settings.hour}.")
     for rfc in rfcs:
         print(f"  Empresa    : {rfc}  {saved[rfc].name}")
     print(f"  Diario     : los últimos {settings.lookback_days} días (hasta ayer)")
@@ -511,6 +511,10 @@ def cmd_programada(args: argparse.Namespace) -> None:
 
 
 def _scheduled_run(today: date) -> None:
+    if not runs_on(today):
+        print("Hoy es domingo: no se descarga. Lo del sábado y el domingo se baja el lunes.")
+        return
+
     settings = _schedule_settings()
 
     if settings is None:
@@ -556,7 +560,12 @@ def _scheduled_run(today: date) -> None:
 
                 try:
                     for planned in plan(settings, rfc, today, last_end):
-                        if flow.uses_left(planned.parameters) < 2:
+                        left = flow.uses_left(planned.parameters)
+                        if left == 0:
+                            print(f"{planned.reason}: agotado en el SAT, se omite.")
+                            run["skipped"] += 1
+                            continue
+                        if left < 2:
                             print(f"{planned.reason}: ya se había pedido, se omite.")
                             run["skipped"] += 1
                             continue

@@ -246,6 +246,58 @@ class TestDescargaProgramada(TestDescargaScript):
             ).fetchall()
         self.assertEqual([tuple(row) for row in rows], [("Completa", 2, 0), ("Completa", 0, 2)])
 
+    def run_scheduled(self, today: date, sat) -> str:
+        """Corre la descarga programada como si fuera ese día; devuelve lo nuevo de la bitácora."""
+
+        before = self.script.LOG_FILE.read_text(encoding="utf-8") if self.script.LOG_FILE.exists() else ""
+        output = io.StringIO()
+        with (
+            mock.patch.object(SoapClient, "post", side_effect=sat),
+            mock.patch.object(self.script, "date") as fake_date,
+            redirect_stdout(output),
+            redirect_stderr(output),
+        ):
+            fake_date.today.return_value = today
+            code = self.script.main(["programada"])
+        self.assertEqual(code, 0, output.getvalue())
+        return self.script.LOG_FILE.read_text(encoding="utf-8")[len(before):]
+
+    def test_a_period_used_up_in_the_sat_is_not_asked_again(self) -> None:
+        self.save_fiel()
+        self.run_script("programar")
+        normal = fake_sat_xml(itertools.count(1))
+        asked = []
+
+        def sat(url, envelope, headers=None, timeout=30):
+            response = normal(url, envelope, headers, timeout)
+            if url == endpoints.REQUEST_URL and "2026-11-01T00:00:00" in envelope:
+                asked.append(url)
+                self.assertIn('CodEstatus="5000"', response)
+                return response.replace('CodEstatus="5000"', 'CodEstatus="5002"')
+            return response
+
+        self.assertIn("5002", self.run_scheduled(date(2026, 12, 15), sat))
+        log = self.run_scheduled(date(2026, 12, 16), sat)
+
+        self.assertEqual(len(asked), 1)
+        self.assertIn("Repaso mensual 11/2026: agotado en el SAT, se omite", log)
+        with self.script._open_store() as store:
+            rows = store._connection.execute(
+                "SELECT result FROM scheduled_runs ORDER BY run_id"
+            ).fetchall()
+        self.assertEqual([row[0] for row in rows], ["Con avisos", "Completa"])
+
+    def test_sunday_does_not_download_and_monday_covers_the_weekend(self) -> None:
+        self.save_fiel()
+        self.run_script("programar", "--dias", "2")
+        sat = fake_sat_xml(itertools.count(1))
+
+        self.run_scheduled(date(2026, 12, 19), sat)
+        never = mock.Mock(side_effect=AssertionError("no debe hablar con el SAT"))
+        log = self.run_scheduled(date(2026, 12, 20), never)
+        self.assertIn("domingo", log)
+        self.assertIn("Diaria 18/12 a 20/12: aceptada", self.run_scheduled(date(2026, 12, 21), sat))
+
     def test_the_turn_is_free_while_waiting_for_the_sat(self) -> None:
         self.save_fiel()
         self.run_script("programar")

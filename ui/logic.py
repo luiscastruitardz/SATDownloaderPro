@@ -21,8 +21,9 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from models.enums import DocumentType, DownloadDirection, RequestType, SatRequestState
-from sat.download_flow import SAT_LIFETIME_LIMIT, fingerprint
+from sat import download_flow
 from sat.request_manager import DownloadParameters, RequestManager
+from sat.schedule import ScheduleSettings, next_run_day, runs_on
 
 MONTHS_SHORT = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 MONTHS_LONG = (
@@ -147,7 +148,7 @@ TYPE_NAMES = {
 
 
 def uses_left(store, parameters: DownloadParameters) -> int:
-    return max(SAT_LIFETIME_LIMIT - store.count_fingerprint(fingerprint(parameters)), 0)
+    return download_flow.uses_left(store, parameters)
 
 
 def retry_parameters(stored) -> DownloadParameters:
@@ -270,6 +271,14 @@ def relative_day(value: datetime | None, now: datetime) -> str:
     return fmt_datetime(value)
 
 
+def next_download(value: datetime, now: datetime) -> str:
+    """Próxima corrida útil: Windows también la lanza en domingo, pero ese día no descarga."""
+
+    if not runs_on(value.date()):
+        value = datetime.combine(next_run_day(value.date()), value.time())
+    return relative_day(value, now)
+
+
 @dataclass(slots=True)
 class FielSummary:
     rfc: str
@@ -306,6 +315,12 @@ PARTIAL = "Parcial"
 MISSING = "Sin descargar"
 UNCONFIRMED = "Sin confirmar"
 """Hay XML de ese día, pero ninguna descarga registrada lo revisó completo."""
+TOMORROW = "Se baja mañana"
+MONDAY = "Se baja el lunes"
+"""Todavía no le toca: la descarga programada baja hasta el día anterior."""
+
+INTERRUPTED = "Interrumpida"
+"""La corrida se cortó (se apagó la computadora o se cerró) antes de terminar."""
 
 _RUN_HEADER = re.compile(r"^===== Descarga programada (\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}) =====", re.M)
 
@@ -377,9 +392,30 @@ def _day_state(store_requests, covered, direction, day: date, now: datetime) -> 
 
 
 def day_history(
-    store, rfc: str, today: date, now: datetime | None = None, days: int = 30, log_text: str = ""
+    store, rfc: str, today: date, now: datetime | None = None, days: int = 30, log_text: str = "",
+    scheduled: ScheduleSettings | None = None,
 ) -> list[DayCheck]:
-    """Últimos días, del más reciente al más antiguo: corrida programada y cobertura."""
+    """
+    Últimos días, del más reciente al más antiguo: corrida programada y cobertura.
+
+    scheduled: la descarga programada, si está encendida; con ella se sabe qué
+    días todavía no toca bajar.
+    """
+
+    def automatic(direction) -> bool:
+        return (
+            scheduled is not None
+            and rfc in scheduled.rfcs
+            and (direction.value, RequestType.XML.value) in [tuple(kind) for kind in scheduled.kinds]
+        )
+
+    def missing(direction, day: date, count: int) -> str:
+        """Lo que se dice de un día sin descargar."""
+
+        run_day = next_run_day(day)
+        if run_day > today and automatic(direction):
+            return TOMORROW if (run_day - today).days == 1 else MONDAY
+        return UNCONFIRMED if count else MISSING
 
     now = now or datetime.now()
     since = today - timedelta(days=days - 1)
@@ -397,7 +433,9 @@ def day_history(
         run = runs.get(day.isoformat())
         if run:
             started = datetime.fromisoformat(run["started_at"])
-            run_text = f"{started:%H:%M} · {run['result']}"
+            # Ninguna corrida pasa de un día a otro: si quedó «Corriendo», se cortó.
+            cut = run["result"] == "Corriendo" and day < today
+            run_text = f"{started:%H:%M} · {INTERRUPTED if cut else run['result']}"
             run_ok = run["result"] == "Completa"
             detail = run["detail"]
         elif day.isoformat() in from_log:
@@ -405,16 +443,17 @@ def day_history(
             run_text = f"{hour} · " + ("Completa" if ok else "Corrió") + " (bitácora)"
             run_ok, detail = (True if ok else None), ""
         else:
-            run_text, run_ok, detail = "No corrió", None, ""
+            run_text = "No corrió" if runs_on(day) else "Domingo, no descarga"
+            run_ok, detail = None, ""
 
         received, received_by = _day_state(requests, covered, DownloadDirection.RECEIVED, day, now)
         issued, issued_by = _day_state(requests, covered, DownloadDirection.ISSUED, day, now)
         received_count = counts.get((DownloadDirection.RECEIVED, day.isoformat()), 0)
         issued_count = counts.get((DownloadDirection.ISSUED, day.isoformat()), 0)
-        if received == MISSING and received_count:
-            received = UNCONFIRMED
-        if issued == MISSING and issued_count:
-            issued = UNCONFIRMED
+        if received == MISSING:
+            received = missing(DownloadDirection.RECEIVED, day, received_count)
+        if issued == MISSING:
+            issued = missing(DownloadDirection.ISSUED, day, issued_count)
         sources = sorted({item for item in (received_by, issued_by) if item})
         if sources and not detail:
             detail = "Cubierto por " + " y ".join(sources)
