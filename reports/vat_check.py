@@ -24,7 +24,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from reports import diot, tax_sources, taxes
+from reports import diot, resico, tax_sources, taxes
 from reports.diot import MONEY, ZERO, Cfdi, month_label
 from reports.tax_return import TaxReturn
 from reports.taxes import BOLD, FEES, INVOICE, PAYMENT, RENT, RESICO, TOLERANCE, Item, Mismatch, Taxes, pesos
@@ -88,6 +88,8 @@ class Check:
     """Qué explica las diferencias."""
     pending: list[str] = field(default_factory=list)
     """Lo que falta revisar."""
+    resico: list[resico.Row] = field(default_factory=list)
+    """Facturas del mes de personas físicas RESICO sin la retención correcta."""
 
     @property
     def ready(self) -> bool:
@@ -242,13 +244,14 @@ def differences(source: Taxes) -> dict[str, list[Mismatch]]:
 
 
 def check(source: Taxes, declared: dict[str, Decimal], presented: TaxReturn | None = None, today: date | None = None,
-          found: dict[str, list[Mismatch]] | None = None) -> Check:
+          found: dict[str, list[Mismatch]] | None = None, resico_rows: list[resico.Row] | None = None) -> Check:
     """
     Compara lo declarado del mes. Con presented=None son los importes que se
-    van a declarar; found evita volver a emparejar las partidas.
+    van a declarar; found y resico_rows evitan volver a calcular lo que no cambia.
     """
 
     result = Check(source.rfc, source.month, presented, differences=differences(source) if found is None else found)
+    result.resico = [row for row in (resico.of_month(source.sheet) if resico_rows is None else resico_rows) if row.wrong]
     app = _app_amounts(source)
     books = {key: source.ledger.totals.get(kind) for key, kind in BOOKS.items()} if source.ledger else dict.fromkeys(BOOKS)
     kept = next((line.xml or ZERO for line in source.lines if line.key == "iva_retenido_clientes"), ZERO)
@@ -266,12 +269,12 @@ def check(source: Taxes, declared: dict[str, Decimal], presented: TaxReturn | No
         result.rows.append(row)
 
     rows = {row.key: row for row in result.rows}
-    ten, resico = rows[ISR_TEN], rows[ISR_RESICO]
-    if ten.declared is not None and resico.declared is None and resico.app:
+    ten, low = rows[ISR_TEN], rows[ISR_RESICO]
+    if ten.declared is not None and low.declared is None and low.app:
         # La declaración de una hoja lleva a veces los dos en el mismo renglón.
-        sums = [ten.app + resico.app] + ([ten.ledger + resico.ledger] if None not in (ten.ledger, resico.ledger) else [])
+        sums = [ten.app + low.app] + ([ten.ledger + low.ledger] if None not in (ten.ledger, low.ledger) else [])
         if all(abs(ten.declared - pesos(value)) <= TOLERANCE for value in sums):
-            ten.state = resico.state = TOGETHER
+            ten.state = low.state = TOGETHER
     result.notes = _notes(source, result, declared)
     result.pending = _pending(source, result, today or date.today())
     return result
@@ -326,6 +329,7 @@ def _pending(source: Taxes, result: Check, today: date) -> list[str]:
             found.append(f"Los auxiliares no traen la cuenta de: {', '.join(missing)}.")
     # Lo de nómina se ve en «Impuestos», no aquí.
     found += [text for text in source.warnings if not text.startswith(("Sin visor de nóminas", "El visor de nóminas", "Sin auxiliares"))]
+    found += resico.summary(result.resico)
     found += source.sheet.duplicates
     return found
 
@@ -388,5 +392,7 @@ def write_excel(result: Check, source: Taxes, output: Path | str) -> Path:
         for cell in page[page.max_row]:
             cell.font = BOLD
         taxes._money(page, [4], (1,))
+    if result.resico:
+        resico.write_rows(book.create_sheet("RESICO por revisar"), result.resico)
     book.save(output)
     return output

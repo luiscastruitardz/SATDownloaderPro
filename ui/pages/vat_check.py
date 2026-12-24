@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reports import diot, tax_return, tax_sources, taxes, vat_check
+from reports import diot, resico, tax_return, tax_sources, taxes, vat_check
 from ui import logic, theme
 from ui.pages.diot import _item, _table, bank_file, bank_text, diot_folder, money
 from ui.pages.taxes import MISMATCHES, store_returns, taxes_folder
@@ -68,6 +68,7 @@ class VatCheckDialog(QDialog):
         """Las facturas que ya cargó la DIOT; sirven si son del mismo mes."""
         self.source: taxes.Taxes | None = None
         self.found: dict[str, list[taxes.Mismatch]] = {}
+        self.resico: list[resico.Row] = []
         self.result: vat_check.Check | None = None
         self._loading = False
         self.setWindowTitle(f"Validar IVA · {self.rfc}")
@@ -203,7 +204,7 @@ class VatCheckDialog(QDialog):
 
         def work():
             source = vat_check.prepare(base, self.rfc, month, book or None, folder, books, company, sheet)
-            return source, vat_check.differences(source)
+            return source, vat_check.differences(source), resico.of_month(source.sheet)
 
         def finish() -> None:
             self._loading = False
@@ -215,7 +216,7 @@ class VatCheckDialog(QDialog):
             if month != self.month_key():
                 self._say("Cambió el mes: presione «Validar».", theme.AMBER)
                 return
-            self.source, self.found = value
+            self.source, self.found, self.resico = value
             self._say("Listo.", theme.GREEN)
             self._compare()
 
@@ -241,7 +242,7 @@ class VatCheckDialog(QDialog):
         if self.source is not None:
             declared = (vat_check.load_draft(self._folder(), self.month_key()) if before
                         else vat_check.declared_amounts(presented) if presented else {})
-            self.result = vat_check.check(self.source, declared, None if before else presented, found=self.found)
+            self.result = vat_check.check(self.source, declared, None if before else presented, found=self.found, resico_rows=self.resico)
         self._show(before)
 
     def _show(self, before: bool) -> None:
@@ -276,6 +277,8 @@ class VatCheckDialog(QDialog):
         self.pending.setText("\n\n".join(f"• {note}" for note in result.pending) or "Nada pendiente.")
         for key, found in result.differences.items():
             self.tabs.addTab(self._differences(found), f"{vat_check.SHEETS[key]} ({len(found)})")
+        if result.resico:
+            self.tabs.addTab(self._resico(result.resico), f"RESICO por revisar ({len(result.resico)})")
 
     def _show_row(self, index: int, row: vat_check.Row, before: bool) -> None:
         values = (row.concept, row.declared, row.ledger, row.app, row.against_ledger, row.against_app, row.state)
@@ -309,6 +312,23 @@ class VatCheckDialog(QDialog):
             values = (one.side, f"{one.day:%d/%m/%Y}" if one.day else "", one.reference, one.name, money(one.vat), one.detail)
             for column, text in enumerate(values):
                 item = _item(text, column == 4)
+                item.setToolTip(text)
+                table.setItem(index, column, item)
+        return table
+
+    @staticmethod
+    def _resico(rows: list[resico.Row]) -> QTableWidget:
+        titles = ("Situación", "Proveedor", "Fecha", "Folio", "Base sin IVA", "ISR retenido", "ISR al 1.25%", "Faltó retener", "Detalle")
+        table = _table(titles, tuple(range(len(titles))))
+        for column, width in enumerate((150, 290, 95, 90, 115, 115, 115, 115, 620)):
+            table.setColumnWidth(column, width)
+        table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            cfdi = row.cfdi
+            values = (row.state, cfdi.issuer_name, f"{cfdi.issued:%d/%m/%Y}", cfdi.folio or cfdi.uuid[:8], money(row.base),
+                      money(row.withheld), money(row.expected), money(row.missing), row.detail)
+            for column, text in enumerate(values):
+                item = _item(text, 4 <= column <= 7)
                 item.setToolTip(text)
                 table.setItem(index, column, item)
         return table

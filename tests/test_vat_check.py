@@ -191,6 +191,15 @@ class VatCheckTests(unittest.TestCase):
         rows = list(book["Validar IVA"].iter_rows(min_row=2, values_only=True))
         self.assertEqual(rows[1], ("IVA acreditable (pagado)", 160, 480, 480, -320, -320, vat_check.REVIEW))  # sin fila vacía
 
+    def test_resico_without_withholding(self):
+        self.write("Recibidos", "2026-11", U[10], folio(invoice(U[10], "CAHC721020H91", "2026-11-05", regime="626"), "R10"))
+        source = self.prepare()
+        result = vat_check.check(source, self.right, today=date(2026, 12, 10))
+        self.assertEqual([(row.cfdi.folio, row.missing) for row in result.resico], [("R10", D("12.50"))])
+        self.assertTrue(any("faltó retener 12.50" in text for text in result.pending), result.pending)
+        book = load_workbook(vat_check.write_excel(result, source, self.base / "v.xlsx"))
+        self.assertEqual(book["RESICO por revisar"].max_row, 2)
+
     def test_draft(self):
         vat_check.save_draft(self.base, MONTH, {"iva_cobrado": D("1234.5")})
         self.assertEqual(vat_check.load_draft(self.base, MONTH), {"iva_cobrado": D("1234.5")})

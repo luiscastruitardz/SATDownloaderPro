@@ -45,6 +45,17 @@ validado en la DIOT. Renglones: IVA trasladado, IVA acreditable, neto, IVA reten
 - «Falta validar» quiere decir que hay facturas del mes sin decidir en la DIOT. Diferencias hasta $1 cuadran.
 - «Cuadra en suma»: el ISR 10% y el RESICO se declararon en un solo renglón.
 
+## Retención de ISR 1.25% a proveedores RESICO
+
+Toda factura vigente de una persona física (RFC de 13) con régimen 626 debe traer la retención de ISR del
+1.25% sobre el importe sin IVA (artículo 113-J de la LISR; incluye venta de bienes, servicios y renta).
+Se ve en «Validar IVA», pestaña «RESICO por revisar» (facturas del mes en la DIOT), y en «Reportes», por periodo.
+
+- **Sin retención**, **Retención distinta** (más de $1 de diferencia) y **Otro régimen** (el mismo proveedor
+  factura con 626 y con otro régimen en el año).
+- **Exenta con leyenda**: sector primario; solo si la descripción cita el artículo 113-E, noveno párrafo.
+  Sin la leyenda se marca como «Sin retención».
+
 ## Caminos considerados
 
 1. **Dentro de la app, usando lo validado en la DIOT** (elegido): IVA, DIOT y retenciones salen del mismo papel de trabajo.
@@ -58,5 +69,6 @@ validado en la DIOT. Renglones: IVA trasladado, IVA acreditable, neto, IVA reten
 - `reports/taxes.py`: cédula, comparativa y Excel.
 - `ui/pages/taxes.py`: pantalla.
 - `reports/bank_book.py`: ubica el Excel de Bancos de cada empresa.
+- `reports/resico.py`: retención del 1.25% a personas físicas RESICO.
 - `reports/vat_check.py` y `ui/pages/vat_check.py`: «Validar IVA».
 - Lo cargado se guarda en `Documentos\SATDownloaderPro\Impuestos\RFC\AAAA-MM`.
