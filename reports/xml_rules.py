@@ -100,7 +100,7 @@ RULES: dict[str, Rule] = {
     "pue_99": Rule(3, FIX, "PUE con forma de pago 99", "Miscelánea 2026", "Pida la sustitución con la forma de pago real, o como PPD si no se había pagado."),
     "ppd_form": Rule(3, FIX, "PPD con forma de pago distinta de 99", "Miscelánea 2026", "Pida la sustitución con forma de pago 99."),
     "no_complement": Rule(3, FIX, "PPD pagada sin complemento de pago", "Miscelánea 2026, regla 2.7.1.32", "Pida el complemento de pago."),
-    "overpaid": Rule(3, FIX, "Los complementos suman más que la factura", "Guía de llenado del complemento de pagos", "Pida cancelar el complemento repetido."),
+    "overpaid": Rule(3, FIX, "Los complementos suman más que la factura", "Guía de llenado del complemento de pagos", "Pida cancelar el complemento que sobra o corregir el importe."),
     "complement_99": Rule(3, FIX, "Complemento con forma de pago 99", "Guía de llenado del complemento de pagos", "Pida corregir la forma de pago del complemento."),
     "pue_later": Rule(3, REVIEW, "PUE pagada en un mes posterior", "Miscelánea 2026", "Debió ser PPD. Decida si pide la sustitución."),
     "late_complement": Rule(3, REVIEW, "Complemento emitido después del día 5", "Miscelánea 2026, regla 2.7.1.32", "Revise en qué mes acredita el IVA."),
@@ -418,6 +418,18 @@ def _day(value: date | None) -> str:
     return f"{value:%d/%m/%Y}" if value else ""
 
 
+def _folio(item: Xml) -> str:
+    return item.series + item.folio or item.uuid[:8]
+
+
+def _join(texts: list[str], limit: int = 4) -> str:
+    """«A, B y C»; con muchos, «A, B, C, D y 3 más»."""
+
+    if len(texts) > limit:
+        texts = [*texts[:limit], f"{len(texts) - limit} más"]
+    return " y ".join(filter(None, (", ".join(texts[:-1]), texts[-1])))
+
+
 def _cents(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), ROUND_HALF_UP)
 
@@ -460,10 +472,13 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
 
     expected = {name: _usual(getattr(item, name) for item in mine) for name in ("receiver_name", "receiver_zip", "receiver_regime")}
     complements: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    payers: dict[str, list[Xml]] = defaultdict(list)
     for item in mine:
         for payment in item.payments:
             for document, amount in payment.documents:
                 complements[document] += amount
+                if item not in payers[document]:
+                    payers[document].append(item)
 
     _registered(mine, by_uuid, context, add)
     for item in live:
@@ -476,7 +491,7 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
             continue
         _parties(item, expected, add)
         if item.kind == "I":
-            _payment(item, context, complements, add)
+            _payment(item, context, complements, payers, add)
             _withholdings(item, add)
         if item.kind in ("I", "E"):
             _taxes(item, add)
@@ -534,7 +549,7 @@ def _parties(item: Xml, expected: dict[str, str], add) -> None:
         add(item, "issuer_regime", f"persona {kind} con régimen {item.issuer_regime}")
 
 
-def _payment(item: Xml, context: Context, complements: dict[str, Decimal], add) -> None:
+def _payment(item: Xml, context: Context, complements: dict[str, Decimal], payers: dict[str, list[Xml]], add) -> None:
     row = context.control.get(item.uuid)
     paid = row.paid if row else None
     bank = f"en Bancos se pagó el {_day(paid)}" if paid else ""
@@ -557,7 +572,10 @@ def _payment(item: Xml, context: Context, complements: dict[str, Decimal], add) 
             if paid and context.today > complement_limit(paid):
                 add(item, "no_complement", f"pagada el {_day(paid)}")
         elif complements[item.uuid] > item.total + TOLERANCE:
-            add(item, "overpaid", f"{complements[item.uuid]:,.2f} contra {item.total:,.2f}")
+            found = sorted(payers[item.uuid], key=lambda one: one.issued or date.min)
+            add(item, "overpaid", f"{complements[item.uuid]:,.2f} contra {item.total:,.2f}, pagada en "
+                + (f"{len(found)} complementos: " if len(found) > 1 else "el complemento ")
+                + _join([f"{_folio(one)} del {_day(one.issued)}" for one in found]))
     if paid and item.issued:
         # Una persona física se deduce al pagarla; lo pagado antes lleva factura del ejercicio.
         later = paid.year > item.issued.year and len(item.issuer) == 13
@@ -639,6 +657,9 @@ def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add)
         pairs, left = _pair(days, booked, close and bool(booked))
         for day, other in pairs:
             key, detail = "", ""
+            # Con varios complementos el importe es la suma: sin decir cuáles son, parece que uno está mal.
+            several = sorted(sources[uuid, day], key=lambda one: one.issued or date.min)
+            who = f"complementos {_join([_folio(one) for one in several])}" if len(several) > 1 else "complemento"
             if other is None:
                 if first <= day <= last:
                     key, detail = "pay_missing", f"factura {name}, pago del {_day(day)} por {days[day]:,.2f}"
@@ -648,9 +669,10 @@ def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add)
                     detail = f"complemento {_day(day)}, contabilidad {_day(other)}"
                 if not close and not twice and abs(days[day] - booked[other]) > TOLERANCE:
                     for source in sources[uuid, day]:
-                        details[source.uuid, "pay_amount"].append(f"factura {name}, complemento {days[day]:,.2f}, contabilidad {booked[other]:,.2f}")
+                        details[source.uuid, "pay_amount"].append(f"factura {name}, {who} {days[day]:,.2f}, contabilidad {booked[other]:,.2f}")
             books = f"{_day(other)} por {booked[other]:,.2f}" if other else "sin pago registrado"
-            text = f"Factura {name}: complemento {_day(day)} por {days[day]:,.2f}; contabilidad {books}."
+            line = f"{who}, {_day(day)} por {days[day]:,.2f} en total" if len(several) > 1 else f"{who} {_day(day)} por {days[day]:,.2f}"
+            text = f"Factura {name}: {line}; contabilidad {books}."
             for source in sources[uuid, day]:
                 if key:
                     details[source.uuid, key].append(detail)

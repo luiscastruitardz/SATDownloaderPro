@@ -197,6 +197,19 @@ class RuleTests(Folder):
                          ["C 774 (nov) · pago E 409 (nov)", "pago E 409 (nov)", "Sin póliza", "Sin póliza", ""])
         self.assertEqual((rows[U[3]].state, self.load().rows[0].policy), ("OK", ""))  # no cambia el estatus; sin Bancos no se sabe
 
+    def test_two_complements_for_the_same_payment(self):
+        def named(index, folio, issued):
+            self.write(U[index], payment(U[index], U[1], issued=issued).replace(' Fecha="', f' Serie="P" Folio="{folio}" Fecha="', 1))
+
+        self.write(U[1], invoice(U[1], method="PPD", change=((' Fecha="', ' Serie="F" Folio="2188" Fecha="'),)))
+        named(3, 215, "2026-11-18")
+        named(2, 211, "2026-11-15")
+        rows = {row.xml.uuid: row for row in self.load(bank_files=[self.book([(U[1], datetime(2026, 11, 15))])]).rows}
+        self.assertEqual(rows[U[1]].wrong, "Los complementos suman más que la factura: 2,320.00 contra 1,160.00, "
+                                           "pagada en 2 complementos: P211 del 15/11/2026 y P215 del 18/11/2026")
+        self.assertEqual(rows[U[1]].compared, ["Factura F2188: complementos P211 y P215, 15/11/2026 por 2,320.00 en total; contabilidad 15/11/2026 por 1,160.00."])
+        self.assertIn("factura F2188, complementos P211 y P215 2,320.00, contabilidad 1,160.00", rows[U[2]].wrong)
+
     def test_folio_of_another_supplier(self):
         self.write(U[1], invoice(U[1], method="PPD"))
         self.write(U[2], payment(U[2], U[1]))

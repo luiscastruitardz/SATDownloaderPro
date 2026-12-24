@@ -97,7 +97,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 | PUE con forma de pago 99 | Corregir | Miscelánea 2026 | Pida la sustitución con la forma de pago real, o como PPD si no se había pagado. |
 | PPD con forma de pago distinta de 99 | Corregir | Miscelánea 2026 | Pida la sustitución con forma de pago 99. |
 | PPD pagada sin complemento de pago | Corregir | Miscelánea 2026, regla 2.7.1.32 | Pida el complemento de pago. |
-| Los complementos suman más que la factura | Corregir | Guía de llenado del complemento de pagos | Pida cancelar el complemento repetido. |
+| Los complementos suman más que la factura | Corregir | Guía de llenado del complemento de pagos | Pida cancelar el complemento que sobra o corregir el importe. |
 | Complemento con forma de pago 99 | Corregir | Guía de llenado del complemento de pagos | Pida corregir la forma de pago del complemento. |
 | PUE pagada en un mes posterior | Revisar | Miscelánea 2026 | Debió ser PPD. Decida si pide la sustitución. |
 | Complemento emitido después del día 5 | Revisar | Miscelánea 2026, regla 2.7.1.32 | Revise en qué mes acredita el IVA. |
