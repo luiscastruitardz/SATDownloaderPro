@@ -30,6 +30,15 @@ class FakeState:
 class TestSatClientStateFlow(unittest.TestCase):
 
     def test_verify_moves_request_to_ready(self):
+        RequestFacade().create(
+            DownloadRequest(
+                request_id='REQ-STATE-001',
+                request_type=RequestType.XML,
+                status=DownloadStatus.READY,
+                created_at=datetime.now(),
+            )
+        )
+
         client = SatClient()
         client.set_authentication_token('TOKEN-TEST')
 
