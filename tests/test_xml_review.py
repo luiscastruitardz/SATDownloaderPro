@@ -174,8 +174,8 @@ class RuleTests(Folder):
             U[12]: ["pay_date"], U[13]: ["pay_month"], U[14]: ["pay_amount"], U[17]: ["pay_missing"], U[7]: ["no_complement"]})
         rows = {row.xml.uuid: row for row in review.rows}
         self.assertEqual(rows[U[11]].compared, ["Factura 101: complemento 15/11/2026 por 1,160.00; contabilidad 15/11/2026 por 1,160.00."])
-        self.assertEqual(rows[U[12]].wrong, "Fecha de pago distinta a contabilidad: complemento 13/11/2026, contabilidad 15/11/2026")
-        self.assertEqual(rows[U[14]].wrong, "Importe distinto al pagado en contabilidad: factura 104, complemento 900.00, contabilidad 1,160.00")
+        self.assertEqual(rows[U[12]].wrong, "Fecha de pago distinta a contabilidad: el complemento dice 13/11/2026 y contabilidad 15/11/2026, 2 días después")
+        self.assertEqual(rows[U[14]].wrong, "Importe distinto al pagado en contabilidad: factura 104, complemento por 900.00 y contabilidad por 1,160.00, diferencia de 260.00")
         self.assertEqual(rows[U[7]].wrong, "PPD pagada sin complemento de pago: falta el del pago del 18/11/2026 por 560.00")
         self.assertEqual(len(rows[U[5]].compared), 2)
 
@@ -197,6 +197,10 @@ class RuleTests(Folder):
                          ["C 774 (nov) · pago E 409 (nov)", "pago E 409 (nov)", "Sin póliza", "Sin póliza", ""])
         self.assertEqual((rows[U[3]].state, self.load().rows[0].policy), ("OK", ""))  # no cambia el estatus; sin Bancos no se sabe
 
+    def test_every_rule_has_one_incidence(self):
+        listed = [key for keys in xml_rules.CATALOG.values() for key in keys]
+        self.assertEqual(sorted(listed), sorted(xml_rules.RULES))
+
     def test_two_complements_for_the_same_payment(self):
         def named(index, folio, issued):
             self.write(U[index], payment(U[index], U[1], issued=issued).replace(' Fecha="', f' Serie="P" Folio="{folio}" Fecha="', 1))
@@ -205,10 +209,10 @@ class RuleTests(Folder):
         named(3, 215, "2026-11-18")
         named(2, 211, "2026-11-15")
         rows = {row.xml.uuid: row for row in self.load(bank_files=[self.book([(U[1], datetime(2026, 11, 15))])]).rows}
-        self.assertEqual(rows[U[1]].wrong, "Los complementos suman más que la factura: 2,320.00 contra 1,160.00, "
-                                           "pagada en 2 complementos: P211 del 15/11/2026 y P215 del 18/11/2026")
+        self.assertEqual(rows[U[1]].wrong, "Complemento de pago repetido: P211 del 15/11/2026 y P215 del 18/11/2026 traen el mismo pago "
+                                           "del 15/11/2026 por 1,160.00. Ninguno aparece cancelado")
         self.assertEqual(rows[U[1]].compared, ["Factura F2188: complementos P211 y P215, 15/11/2026 por 2,320.00 en total; contabilidad 15/11/2026 por 1,160.00."])
-        self.assertIn("factura F2188, complementos P211 y P215 2,320.00, contabilidad 1,160.00", rows[U[2]].wrong)
+        self.assertEqual(rows[U[2]].wrong, "Complemento de pago repetido: la factura F2188 también está pagada en P215 del 18/11/2026, que tampoco aparece cancelado")
 
     def test_folio_of_another_supplier(self):
         self.write(U[1], invoice(U[1], method="PPD"))
@@ -243,8 +247,8 @@ class RuleTests(Folder):
             U[1]: ["fees"], U[3]: ["rent"], U[4]: ["isr_rate"], U[5]: ["vat_two_thirds"], U[6]: ["resico"], U[7]: ["resico_rate"],
             U[8]: ["vat_services"], U[9]: ["freight"], U[10]: ["scrap"], U[12]: ["commission"]})
         texts = {row.xml.uuid: row.wrong for row in review.rows}
-        self.assertEqual(texts[U[6]], "RESICO sin ISR del 1.25%: debía ser 12.50")
-        self.assertEqual(texts[U[9]], "Transporte de bienes sin IVA del 4%: serían 40.00")
+        self.assertEqual(texts[U[6]], "RESICO sin ISR del 1.25%: el proveedor es régimen 626 y no trae la retención; debía ser 12.50, el 1.25% de 1,000.00")
+        self.assertEqual(texts[U[9]], "Transporte de bienes sin IVA del 4%: concepto «Flete Torreón a Saltillo», clave 78101800; no trae la retención, serían 40.00")
         self.assertEqual({row.state for row in review.rows if row.xml.uuid in (U[3], U[6])}, {xml_review.FIX})
 
     def test_efos_and_duplicates(self):
@@ -327,7 +331,7 @@ class ReviewTests(Folder):
         rows = {row.xml.uuid: row for row in review.rows}
         self.assertEqual((rows[U[1]].state, rows[U[1]].issues), (xml_review.CANCELLED, []))  # ya no importa qué traía mal
         self.assertEqual(rows[U[2]].state, xml_review.FIX)
-        self.assertEqual(rows[U[2]].wrong, "Cancelada en el SAT y pagada: cancelada el 09/11/2026, en Bancos se pagó el 10/11/2026; la sustituye A7")
+        self.assertEqual(rows[U[2]].wrong, "Cancelada en el SAT y pagada: cancelada el 09/11/2026, en Bancos se pagó el 10/11/2026 por 1,160.00; la sustituye A7 del 05/11/2026")
         self.assertEqual((rows[U[3]].sat, rows[U[50]].sat), (xml_review.VALID, xml_review.NO_METADATA))
 
     def test_accept_one_or_supplier(self):
@@ -407,9 +411,10 @@ class ReviewTests(Folder):
         self.assertEqual(xml_review.warning([row for row in rows if row.state == xml_review.OK]), "")
         book = load_workbook(xml_review.write_excel(rows, "Prueba", self.base / "salida" / "x.xlsx", ["Nota"]))
         self.assertEqual(book.sheetnames, ["Resumen", "Por corregir", "Por revisar", "Qué pedir", "Todos"])
-        self.assertEqual([cell.value for cell in book["Por corregir"][1]][:5], ["Estatus", "Qué está mal", "Fecha", "Proveedor", "Total"])
+        self.assertEqual([cell.value for cell in book["Por corregir"][1]][:6], ["Estatus", "Qué está mal", "Detalle", "Fecha", "Proveedor", "Total"])
         self.assertEqual([book[name].max_row for name in book.sheetnames[1:]], [2, 2, 2, 7])
-        self.assertTrue(re.search("PUE", book["Qué pedir"]["C2"].value))
+        self.assertIn(book["Qué pedir"]["C2"].value, xml_rules.CATALOG)
+        self.assertTrue(re.search("PUE", book["Qué pedir"]["D2"].value))
 
 
 if __name__ == "__main__":

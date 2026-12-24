@@ -22,6 +22,7 @@ import subprocess
 import time
 from collections import Counter
 from datetime import date
+from html import escape
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
@@ -60,7 +61,7 @@ COMPARED_LINES = 6
 """Comparaciones contra contabilidad que se muestran abajo de la lista."""
 STATE, WRONG, DAY, SUPPLIER, TOTAL, POLICY = range(6)
 COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Tipo", "Serie", "Folio", "Folio fiscal", "Método", "Forma", "Estado SAT")
-WIDTHS = (110, 420, 115, 230, 105, 190, 125, 75, 60, 110, 290, 65, 60, 100)
+WIDTHS = (110, 270, 115, 230, 105, 190, 125, 75, 60, 110, 290, 65, 60, 100)
 COLORS = {
     xml_review.OK: theme.GREEN, xml_review.ACCEPTED: theme.GREEN, xml_review.REVIEW: theme.AMBER, xml_review.FIX: theme.RED,
     xml_review.CANCELLED: theme.MUTED, xml_review.UNCHECKED: theme.MUTED,
@@ -71,7 +72,7 @@ def matches(row: Row, words: list[str]) -> bool:
     """¿Están todas las palabras en el folio, RFC, nombre, conceptos o en lo que está mal?"""
 
     xml = row.xml
-    text = plain(" ".join((xml.uuid, xml.issuer, xml.issuer_name, xml.receiver, xml.receiver_name, xml.series + xml.folio, row.wrong, row.note, row.policy,
+    text = plain(" ".join((xml.uuid, xml.issuer, xml.issuer_name, xml.receiver, xml.receiver_name, xml.series + xml.folio, row.incidences, row.wrong, row.note, row.policy,
                            *(description for _, description, _ in xml.concepts))))
     return all(word in text for word in words)
 
@@ -81,7 +82,7 @@ def cells(row: Row, issued: bool) -> tuple[str, ...]:
 
     xml = row.xml
     rfc, name = (xml.receiver, xml.receiver_name) if issued else (xml.issuer, xml.issuer_name)
-    return (row.state, row.wrong or (f"Nota: {row.note}" if row.note else ""), xml_review.long_day(xml.issued), name or xml.path.name,
+    return (row.state, row.incidences or (f"Nota: {row.note}" if row.note else ""), xml_review.long_day(xml.issued), name or xml.path.name,
             money(row.total), row.policy, rfc, xml_review.KINDS.get(xml.kind, xml.kind), xml.series, xml.folio, xml.uuid, xml.method, xml.form, row.sat)
 
 
@@ -443,13 +444,13 @@ class XmlFilesPage(QWidget):
 
     def _fill_rules(self) -> None:
         chosen = self.rule.currentData()
-        used = {issue.key for row in self.review.rows for issue in row.issues}
+        used = {issue.incidence for row in self.review.rows for issue in row.issues}
         self.rule.blockSignals(True)
         self.rule.clear()
         self.rule.addItem("Qué está mal: todo", "")
-        for key, rule in xml_rules.RULES.items():
-            if key in used:
-                self.rule.addItem(rule.name, key)
+        for name in xml_rules.CATALOG:
+            if name in used:
+                self.rule.addItem(name, name)
         self.rule.setCurrentIndex(max(self.rule.findData(chosen), 0))
         self.rule.blockSignals(False)
 
@@ -471,7 +472,7 @@ class XmlFilesPage(QWidget):
             if (not only or row.state in xml_review.ALERTS) and (not state or row.state == state) and (not sat or row.sat == sat)
             and (not method or row.xml.method == method) and (not kind or row.xml.kind == kinds[kind])
             and (not policy or (bool(row.policy) and (row.policy == xml_review.NO_POLICY) == (policy == xml_review.NO_POLICY)))
-            and (not rule or any(issue.key == rule for issue in row.issues)) and (not words or matches(row, words))
+            and (not rule or any(issue.incidence == rule for issue in row.issues)) and (not words or matches(row, words))
         ]
         if only:
             self.shown.sort(key=lambda row: row.state != xml_review.FIX)  # primero lo que hay que corregir
@@ -519,16 +520,18 @@ class XmlFilesPage(QWidget):
         self.undo.setEnabled(any(row.accepted for row in rows))
         self.open_file.setEnabled(len(rows) == 1)
         if len(rows) != 1:
-            self.detail.setText(f"{len(rows)} facturas seleccionadas." if rows else "Seleccione una factura para ver el fundamento y qué pedir.")
+            self.detail.setText(f"{len(rows)} facturas seleccionadas." if rows else "Seleccione una factura para ver el detalle.")
             return
         row = rows[0]
-        parts = [f"<b>{issue.text}</b><br>Fundamento: {issue.rule.law}.<br>Qué pedir: {issue.rule.ask}" for issue in row.issues]
-        parts += [f"<b>Aceptada:</b> {issue.text}. Nota: {row.note}" for issue in row.accepted]
+        parts = [
+            f'<b style="color: {COLORS[issue.rule.level]};">{issue.incidence}</b><br>{escape(issue.text)}.'
+            f"<br>Fundamento: {issue.rule.law}.<br>Qué pedir: {issue.rule.ask}" for issue in row.issues]
+        parts += [f"<b>Aceptada:</b> {escape(issue.text)}. Nota: {escape(row.note)}" for issue in row.accepted]
         empty = {xml_review.CANCELLED: "Cancelado en el SAT.", xml_review.UNCHECKED: "Los emitidos todavía no se validan."}
         parts = parts or [empty.get(row.state, "Todo está bien.")]
         if row.compared:
             more = len(row.compared) - COMPARED_LINES
-            parts.append("<b>Contra contabilidad</b><br>" + "<br>".join(row.compared[:COMPARED_LINES]) + (f"<br>y {more} facturas más." if more > 0 else ""))
+            parts.append("<b>Contra contabilidad</b><br>" + "<br>".join(map(escape, row.compared[:COMPARED_LINES])) + (f"<br>y {more} facturas más." if more > 0 else ""))
         self.detail.setText("<br><br>".join(parts))
 
     # -- acciones ------------------------------------------------------

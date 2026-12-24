@@ -92,7 +92,15 @@ class Row:
     is_new: bool = False
 
     @property
+    def incidences(self) -> str:
+        """Clasificación corta de lo que está mal, para la lista."""
+
+        return " · ".join(dict.fromkeys(issue.incidence for issue in self.issues))
+
+    @property
     def wrong(self) -> str:
+        """El motivo exacto, con sus datos."""
+
         return "; ".join(issue.text for issue in self.issues)
 
     @property
@@ -484,9 +492,9 @@ def warning(rows: list[Row]) -> str:
 # Excel
 # ----------------------------------------------------------------------
 
-COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Serie", "Folio", "Folio fiscal", "Tipo", "Método", "Forma de pago",
+COLUMNS = ("Estatus", "Qué está mal", "Detalle", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Serie", "Folio", "Folio fiscal", "Tipo", "Método", "Forma de pago",
            "Estado SAT", "Fundamento", "Qué pedir", "Nota")
-WIDTHS = (15, 70, 12, 40, 16, 30, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
+WIDTHS = (15, 34, 90, 12, 40, 16, 30, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
 
 
 def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str] = ()) -> Path:
@@ -495,14 +503,14 @@ def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str
     book = Workbook()
     page = book.active
     page.title = "Resumen"
-    diot._header(page, ["Grupo", "Qué está mal", "Estatus", "Facturas", "Total", "Fundamento"], {1: 28, 2: 52, 3: 14, 4: 11, 5: 18, 6: 50})
+    diot._header(page, ["Qué está mal", "Motivo", "Estatus", "Facturas", "Total", "Fundamento"], {1: 32, 2: 52, 3: 14, 4: 11, 5: 18, 6: 50})
     totals: dict[str, list[Decimal]] = defaultdict(list)
     for row in rows:
         for key in {issue.key for issue in row.issues}:
             totals[key].append(row.total)
     for key, rule in xml_rules.RULES.items():
         if key in totals:
-            page.append([f"{rule.group}. {xml_rules.GROUPS[rule.group]}", rule.name, rule.level, len(totals[key]), sum(totals[key], ZERO), rule.law])
+            page.append([xml_rules.INCIDENCE[key], rule.name, rule.level, len(totals[key]), sum(totals[key], ZERO), rule.law])
             page.cell(page.max_row, 5).number_format = MONEY
     page.auto_filter.ref = page.dimensions
     for text in ("", title, summary(rows).capitalize() + ".", "Una factura puede salir en varios renglones: no sume los totales.", *notes):
@@ -511,7 +519,7 @@ def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str
     _sheet(book, "Por corregir", [row for row in rows if row.state == FIX])
     _sheet(book, "Por revisar", [row for row in rows if row.state == REVIEW])
     page = book.create_sheet("Qué pedir")
-    diot._header(page, ["Proveedor", "RFC", "Qué está mal", "Qué pedir", "Facturas", "Total", "Folios"], {1: 40, 2: 16, 3: 48, 4: 70, 5: 10, 6: 16, 7: 90})
+    diot._header(page, ["Proveedor", "RFC", "Qué está mal", "Motivo", "Qué pedir", "Facturas", "Total", "Folios"], {1: 40, 2: 16, 3: 32, 4: 48, 5: 70, 6: 10, 7: 16, 8: 90})
     asked: dict[tuple[str, str], list[Row]] = defaultdict(list)
     for row in rows:
         for key in {issue.key for issue in row.issues if issue.rule.level == FIX}:
@@ -519,8 +527,8 @@ def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str
     for (issuer, key), mine in sorted(asked.items(), key=lambda pair: (pair[1][0].xml.issuer_name, xml_rules.ORDER[pair[0][1]])):
         rule = xml_rules.RULES[key]
         folios = ", ".join((row.xml.series + row.xml.folio) or row.xml.uuid[:8] or row.xml.path.name for row in mine)
-        page.append([mine[0].xml.issuer_name, issuer, rule.name, rule.ask, len(mine), sum((row.total for row in mine), ZERO), folios[:32000]])
-        page.cell(page.max_row, 6).number_format = MONEY
+        page.append([mine[0].xml.issuer_name, issuer, xml_rules.INCIDENCE[key], rule.name, rule.ask, len(mine), sum((row.total for row in mine), ZERO), folios[:32000]])
+        page.cell(page.max_row, 7).number_format = MONEY
     page.auto_filter.ref = page.dimensions
     _sheet(book, "Todos", rows)
     book.save(output)
@@ -533,8 +541,8 @@ def _sheet(book: Workbook, name: str, rows: list[Row]) -> None:
     diot._header(page, list(COLUMNS), dict(enumerate(WIDTHS, start=1)))
     for number, row in enumerate(rows, start=2):
         xml = row.xml
-        page.append([row.state, row.wrong, xml.issued, xml.issuer_name, row.total, row.policy, xml.issuer, xml.series, xml.folio, xml.uuid, KINDS.get(xml.kind, xml.kind),
+        page.append([row.state, row.incidences, row.wrong, xml.issued, xml.issuer_name, row.total, row.policy, xml.issuer, xml.series, xml.folio, xml.uuid, KINDS.get(xml.kind, xml.kind),
                      xml.method, xml.form, row.sat, "; ".join(dict.fromkeys(issue.rule.law for issue in row.issues)),
                      " ".join(dict.fromkeys(issue.rule.ask for issue in row.issues)), row.note])
-        page.cell(number, 3).number_format, page.cell(number, 5).number_format = "dd/mm/yyyy", MONEY
+        page.cell(number, 4).number_format, page.cell(number, 6).number_format = "dd/mm/yyyy", MONEY
     page.auto_filter.ref = page.dimensions

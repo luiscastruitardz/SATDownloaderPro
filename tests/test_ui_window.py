@@ -342,9 +342,11 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(page.shown, page.review.rows[1:2])
         page.policy.setCurrentIndex(0)
         page.alerts.setChecked(False)
-        page.rule.setCurrentIndex(page.rule.findData("pue_99"))
+        page.rule.setCurrentIndex(page.rule.findData("Forma de pago errónea"))
         self.assertEqual(page.model.rowCount(), 1)
         page.table.selectRow(0)
+        self.assertEqual(page.model.index(0, 1).data(), "Forma de pago errónea · Falta retención")  # en la lista, la clasificación
+        self.assertIn("PUE con forma de pago 99: dice que ya está pagada", page.detail.text())  # abajo, el motivo
         self.assertIn("Fundamento: Miscelánea 2026", page.detail.text())
         row, = page._selected()
         page.rule.setCurrentIndex(0)

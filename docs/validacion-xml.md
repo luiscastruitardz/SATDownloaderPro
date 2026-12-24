@@ -33,6 +33,7 @@ De cada factura PPD se compara la fecha de pago y el importe del complemento con
 - Otra fecha del mismo mes es «Revisar»; en otro mes es «Corregir», porque cambia el mes en que se acredita el IVA.
 - Los importes de facturas en otra moneda no se comparan; las fechas sí.
 - Al elegir una factura o un complemento, abajo se ve lo que dice cada uno, aunque coincidan.
+- Si dos complementos pagan completa la misma factura, la incidencia es «Complemento repetido» y se dice cuáles son.
 
 ## Póliza
 
@@ -58,11 +59,44 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 - Sin el Excel de Bancos no se detectan las PPD pagadas sin complemento ni las canceladas ya pagadas.
 - La tolerancia en importes es de $1.
 
+## Clasificación de incidencias
+
+La columna «Qué está mal» y su filtro usan estos nombres cortos. Al seleccionar una factura, abajo sale el detalle: el motivo
+exacto con sus datos, el fundamento y qué pedir. El Excel trae las dos cosas.
+
+| Qué está mal | Motivos que agrupa |
+|---|---|
+| Archivo no válido | No es un CFDI; Versión de CFDI no vigente; Sin timbre fiscal; Faltan datos obligatorios; El sello no corresponde al contenido |
+| Cancelada y pagada | Cancelada en el SAT y pagada |
+| No corresponde a la empresa | El receptor no es la empresa; Es una factura emitida por la empresa |
+| Datos de la empresa erróneos | Nombre del receptor incorrecto; Código postal del receptor incorrecto; Régimen del receptor incorrecto |
+| Uso del CFDI erróneo | Uso del CFDI sin efectos fiscales; Factura con uso «Devoluciones»; Nota de crédito con otro uso |
+| Régimen del proveedor | Régimen del emisor no corresponde a su RFC; Proveedor con dos regímenes en el año |
+| Pago en efectivo | Pago en efectivo mayor a $2,000; Combustible pagado en efectivo; Complemento de pago en efectivo mayor a $2,000 |
+| Forma de pago errónea | PUE con forma de pago 99; PPD con forma de pago distinta de 99; Complemento con forma de pago 99 |
+| Combustible sin complemento | Combustible sin complemento de hidrocarburos |
+| Falta complemento de pago | PPD pagada sin complemento de pago |
+| Complemento repetido | Complemento de pago repetido |
+| Complemento erróneo | Los complementos suman más que la factura; Importe distinto al pagado en contabilidad; Complemento de una factura PUE |
+| Complemento emitido después | Complemento emitido después del día 5 |
+| Complemento sin pago registrado | Complemento sin pago en contabilidad |
+| Fecha de pago distinta | Fecha de pago en otro mes que contabilidad; Fecha de pago distinta a contabilidad |
+| PUE pagada después | PUE pagada en un mes posterior |
+| Pago mayor a la factura | En contabilidad se pagó más que la factura |
+| Total o IVA erróneo | El total no cuadra; El IVA no corresponde a su tasa; Tasa de IVA inexistente |
+| IVA de frontera | IVA del 8% de región fronteriza |
+| Nota de crédito sin factura | Nota de crédito sin factura relacionada |
+| Posible duplicada | Posible duplicada con otro proveedor |
+| Pago de otro ejercicio | Factura y pago de distinto ejercicio |
+| Falta retención | RESICO sin ISR del 1.25%; Posible servicio profesional sin retención; Arrendamiento sin ISR del 10%; Servicio de persona física RESICO sin IVA retenido; Comisión de persona física sin IVA retenido; Transporte de bienes sin IVA del 4%; Desperdicios sin IVA retenido |
+| Retención errónea | RESICO con ISR distinto al 1.25%; Retención de ISR distinta al 10%; IVA retenido distinto de dos terceras partes |
+| Proveedor en lista 69-B | Proveedor en la lista 69-B; Proveedor en la lista 69-B Bis |
+
 ## Reglas
 
 ### 1. Técnicas y de estructura
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | No es un CFDI | Corregir | CFF 29 | Descargue otra vez el XML. |
 | Versión de CFDI no vigente | Corregir | CFF 29; Anexo 20 | Pida que la sustituyan por un CFDI 4.0. |
@@ -73,7 +107,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 
 ### 2. Emisor y receptor
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | El receptor no es la empresa | Corregir | CFF 29-A, fracción IV | No corresponde a la empresa: pida la factura a su nombre. |
 | Es una factura emitida por la empresa | Corregir | CFF 29-A, fracción IV | Está guardada en Recibidos: va en Emitidos. |
@@ -88,7 +122,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 
 ### 3. Pago y forma de pago
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | Pago en efectivo mayor a $2,000 | Corregir | LISR 27, fracción III | Si se pagó con transferencia, cheque o tarjeta, pida corregir la forma de pago. |
 | Combustible pagado en efectivo | Corregir | LISR 27, fracción III | Si se pagó con tarjeta o transferencia, pida corregir la forma de pago. |
@@ -97,7 +131,8 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 | PUE con forma de pago 99 | Corregir | Miscelánea 2026 | Pida la sustitución con la forma de pago real, o como PPD si no se había pagado. |
 | PPD con forma de pago distinta de 99 | Corregir | Miscelánea 2026 | Pida la sustitución con forma de pago 99. |
 | PPD pagada sin complemento de pago | Corregir | Miscelánea 2026, regla 2.7.1.32 | Pida el complemento de pago. |
-| Los complementos suman más que la factura | Corregir | Guía de llenado del complemento de pagos | Pida cancelar el complemento que sobra o corregir el importe. |
+| Complemento de pago repetido | Corregir | Guía de llenado del complemento de pagos | Pida al proveedor que cancele uno de los dos y que confirme cuál queda vigente. |
+| Los complementos suman más que la factura | Corregir | Guía de llenado del complemento de pagos | Pida la sustitución del complemento con el importe que se pagó. |
 | Complemento con forma de pago 99 | Corregir | Guía de llenado del complemento de pagos | Pida corregir la forma de pago del complemento. |
 | PUE pagada en un mes posterior | Revisar | Miscelánea 2026 | Debió ser PPD. Decida si pide la sustitución. |
 | Complemento emitido después del día 5 | Revisar | Miscelánea 2026, regla 2.7.1.32 | Revise en qué mes acredita el IVA. |
@@ -110,7 +145,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 
 ### 4. Comerciales e impuestos
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | El total no cuadra | Corregir | Anexo 20 | Pida la sustitución de la factura. |
 | El IVA no corresponde a su tasa | Corregir | LIVA 5, fracción II | Pida la sustitución de la factura. |
@@ -122,7 +157,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 
 ### 5. Retenciones
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | RESICO sin ISR del 1.25% | Corregir | LISR 113-J y 27, fracción V | Pida la sustitución con la retención. |
 | RESICO con ISR distinto al 1.25% | Corregir | LISR 113-J y 27, fracción V | Pida la sustitución con la retención correcta. |
@@ -137,7 +172,7 @@ La columna «Póliza» trae la del registro y la del pago con su mes, según la 
 
 ### 6. EFOS (69-B)
 
-| Qué está mal | Estatus | Fundamento | Qué pedir |
+| Motivo | Estatus | Fundamento | Qué pedir |
 |---|---|---|---|
 | Proveedor en la lista 69-B | Corregir | CFF 69-B | No acredite ni deduzca hasta revisar el caso; reúna el contrato, la entrega y el pago. |
 | Proveedor en la lista 69-B Bis | Corregir | CFF 69-B Bis | Revise el caso antes de acreditar. |

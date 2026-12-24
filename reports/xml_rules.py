@@ -60,6 +60,7 @@ SERVICES = ("80", "81", "82", "84", "85", "86")
 """Familias de clave de producto que suelen ser servicios profesionales."""
 PERSON_REGIMES = {"605", "606", "607", "608", "610", "611", "612", "614", "615", "616", "621", "625", "626"}
 COMPANY_REGIMES = {"601", "603", "609", "610", "620", "622", "623", "624", "626"}
+FREIGHT = ("7810", "7812")
 COMMISSION = re.compile(r"\bcomision(es)?\b")
 SCRAP = re.compile(r"\b(desperdicios?|chatarra|scrap)\b")
 
@@ -100,7 +101,8 @@ RULES: dict[str, Rule] = {
     "pue_99": Rule(3, FIX, "PUE con forma de pago 99", "Miscelánea 2026", "Pida la sustitución con la forma de pago real, o como PPD si no se había pagado."),
     "ppd_form": Rule(3, FIX, "PPD con forma de pago distinta de 99", "Miscelánea 2026", "Pida la sustitución con forma de pago 99."),
     "no_complement": Rule(3, FIX, "PPD pagada sin complemento de pago", "Miscelánea 2026, regla 2.7.1.32", "Pida el complemento de pago."),
-    "overpaid": Rule(3, FIX, "Los complementos suman más que la factura", "Guía de llenado del complemento de pagos", "Pida cancelar el complemento que sobra o corregir el importe."),
+    "repeated": Rule(3, FIX, "Complemento de pago repetido", "Guía de llenado del complemento de pagos", "Pida al proveedor que cancele uno de los dos y que confirme cuál queda vigente."),
+    "overpaid": Rule(3, FIX, "Los complementos suman más que la factura", "Guía de llenado del complemento de pagos", "Pida la sustitución del complemento con el importe que se pagó."),
     "complement_99": Rule(3, FIX, "Complemento con forma de pago 99", "Guía de llenado del complemento de pagos", "Pida corregir la forma de pago del complemento."),
     "pue_later": Rule(3, REVIEW, "PUE pagada en un mes posterior", "Miscelánea 2026", "Debió ser PPD. Decida si pide la sustitución."),
     "late_complement": Rule(3, REVIEW, "Complemento emitido después del día 5", "Miscelánea 2026, regla 2.7.1.32", "Revise en qué mes acredita el IVA."),
@@ -134,6 +136,35 @@ RULES: dict[str, Rule] = {
     "efos_bis": Rule(6, FIX, "Proveedor en la lista 69-B Bis", "CFF 69-B Bis", "Revise el caso antes de acreditar."),
 }
 ORDER = {key: index for index, key in enumerate(RULES)}
+CATALOG: dict[str, tuple[str, ...]] = {
+    "Archivo no válido": ("unreadable", "version", "stamp", "missing_data", "seal"),
+    "Cancelada y pagada": ("cancelled_paid",),
+    "No corresponde a la empresa": ("receiver", "own"),
+    "Datos de la empresa erróneos": ("receiver_name", "receiver_zip", "receiver_regime"),
+    "Uso del CFDI erróneo": ("use_none", "use_returns", "use_credit"),
+    "Régimen del proveedor": ("issuer_regime", "two_regimes"),
+    "Pago en efectivo": ("cash", "fuel_cash", "cash_complement"),
+    "Forma de pago errónea": ("pue_99", "ppd_form", "complement_99"),
+    "Combustible sin complemento": ("fuel_permit",),
+    "Falta complemento de pago": ("no_complement",),
+    "Complemento repetido": ("repeated",),
+    "Complemento erróneo": ("overpaid", "pay_amount", "pue_complement"),
+    "Complemento emitido después": ("late_complement",),
+    "Complemento sin pago registrado": ("pay_missing",),
+    "Fecha de pago distinta": ("pay_month", "pay_date"),
+    "PUE pagada después": ("pue_later",),
+    "Pago mayor a la factura": ("pay_twice",),
+    "Total o IVA erróneo": ("total", "vat_math", "vat_rate"),
+    "IVA de frontera": ("vat_border",),
+    "Nota de crédito sin factura": ("credit_alone",),
+    "Posible duplicada": ("duplicate",),
+    "Pago de otro ejercicio": ("other_year",),
+    "Falta retención": ("resico", "fees", "rent", "vat_services", "commission", "freight", "scrap"),
+    "Retención errónea": ("resico_rate", "isr_rate", "vat_two_thirds"),
+    "Proveedor en lista 69-B": ("efos", "efos_bis"),
+}
+"""Clasificación de incidencias: el nombre corto que se ve en la lista. El motivo exacto va en el detalle."""
+INCIDENCE = {key: name for name, keys in CATALOG.items() for key in keys}
 
 
 @dataclass(slots=True)
@@ -145,6 +176,10 @@ class Issue:
     @property
     def rule(self) -> Rule:
         return RULES[self.key]
+
+    @property
+    def incidence(self) -> str:
+        return INCIDENCE[self.key]
 
 
 @dataclass(slots=True)
@@ -467,36 +502,34 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
         if item.uuid in context.cancelled and paid and paid.paid:
             when = _day(context.cancelled[item.uuid])
             new = substitutes.get(item.uuid)
-            add(item, "cancelled_paid", f"{'cancelada el ' + when + ', ' if when else ''}en Bancos se pagó el {_day(paid.paid)}"
-                + (f"; la sustituye {new.series + new.folio or new.uuid[:8]}" if new else ""))
+            add(item, "cancelled_paid", f"{'cancelada el ' + when + ', ' if when else ''}en Bancos se pagó el {_day(paid.paid)} por {paid.paid_amount:,.2f}"
+                + (f"; la sustituye {_folio(new)} del {_day(new.issued)}" if new else "; ningún XML descargado dice que la sustituye"))
 
     expected = {name: _usual(getattr(item, name) for item in mine) for name in ("receiver_name", "receiver_zip", "receiver_regime")}
-    complements: dict[str, Decimal] = defaultdict(lambda: ZERO)
-    payers: dict[str, list[Xml]] = defaultdict(list)
+    complements: dict[str, list[tuple[Xml, date, Decimal]]] = defaultdict(list)
     for item in mine:
         for payment in item.payments:
             for document, amount in payment.documents:
-                complements[document] += amount
-                if item not in payers[document]:
-                    payers[document].append(item)
+                complements[document].append((item, payment.day, amount))
 
-    _registered(mine, by_uuid, context, add)
+    repeated = _repeated(by_uuid, complements, context, add)
+    _registered(mine, by_uuid, context, repeated, add)
     for item in live:
         _technical(item, add)
         if item.receiver != context.rfc:
             if item.issuer == context.rfc:
-                add(item, "own")
+                add(item, "own", "el emisor es la misma empresa y el archivo está en la carpeta de Recibidos")
             else:
                 add(item, "receiver", f"dice {item.receiver} {item.receiver_name}".strip())
             continue
         _parties(item, expected, add)
         if item.kind == "I":
-            _payment(item, context, complements, payers, add)
+            _payment(item, context, complements, repeated, add)
             _withholdings(item, add)
         if item.kind in ("I", "E"):
             _taxes(item, add)
         if item.kind == "E" and not item.related:
-            add(item, "credit_alone")
+            add(item, "credit_alone", f"es por {item.total:,.2f} y no dice a qué factura corresponde")
         if item.kind == "P":
             _complement(item, by_uuid, add)
         for listed in efos_69b.find(context.lists, item.issuer):
@@ -509,18 +542,71 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
     states = {resico.MISSING: "resico", resico.OTHER_RATE: "resico_rate", resico.OTHER_REGIME: "two_regimes"}
     for row in resico.review(cfdis):
         if row.wrong:
-            detail = {resico.MISSING: f"debía ser {row.expected:,.2f}", resico.OTHER_RATE: f"retuvo {row.withheld:,.2f}, debía ser {row.expected:,.2f}"}
+            due = f"debía ser {row.expected:,.2f}, el 1.25% de {row.base:,.2f}"
+            detail = {resico.MISSING: f"el proveedor es régimen {resico.REGIME} y no trae la retención; {due}", resico.OTHER_RATE: f"retuvo {row.withheld:,.2f}; {due}"}
             add(by_uuid[row.cfdi.uuid], states[row.state], detail.get(row.state, f"esta dice {row.cfdi.regime} y otras {resico.REGIME}"))
     for match in duplicates.find(cfdis, None, context.control, context.bank):
         if match.kind != duplicates.SEPARATE and match.invoice.uuid in by_uuid:
-            others = [f"{one.folio or one.uuid[:8]} del {_day(one.issued)}" for one in match.others[:3]]
-            more = f" y {len(match.others) - 3} más" if len(match.others) > 3 else ""
-            add(by_uuid[match.invoice.uuid], "duplicate", ", ".join([match.other_name or match.other_rfc, *others]) + more)
+            add(by_uuid[match.invoice.uuid], "duplicate", _duplicate(match))
 
     for uuid, issues in found.items():
         unique = {(issue.key, issue.text): issue for issue in issues}
         found[uuid] = sorted(unique.values(), key=lambda issue: (issue.rule.level != FIX, ORDER[issue.key]))
     return dict(found)
+
+
+def _duplicate(match: duplicates.Finding) -> str:
+    """Por qué parece duplicada."""
+
+    other = match.other_name or match.other_rfc
+    if match.kind == duplicates.BANK:
+        when = f" del {_day(match.paid)}" if match.paid else ""
+        return f"en el banco, el pago{when} por {match.total:,.2f} salió a {other} y no a este proveedor"
+    folios = _join([f"{one.folio or one.uuid[:8]} del {_day(one.issued)}" for one in match.others])
+    if match.kind == duplicates.SUM:
+        return f"su total de {match.total:,.2f} es igual a la suma de {len(match.others)} facturas de {other}: {folios}"
+    return f"mismo importe, {match.total:,.2f}, que la factura {folios} de {other}"
+
+
+def _repeated(by_uuid: dict[str, Xml], complements: dict[str, list[tuple[Xml, date, Decimal]]], context: Context, add) -> set[str]:
+    """
+    Facturas pagadas completas en más de un complemento. Se dice en la
+    factura y en cada complemento cuál es el otro.
+    """
+
+    found: set[str] = set()
+    pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for uuid, lines in complements.items():
+        invoice = by_uuid.get(uuid)
+        if invoice is None or uuid in context.cancelled or invoice.method != "PPD":
+            continue
+        each: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        days: dict[str, date] = {}
+        for item, day, amount in lines:
+            each[item.uuid] += amount
+            days[item.uuid] = day
+        if len(each) < 2 or any(abs(amount - invoice.total) > TOLERANCE for amount in each.values()):
+            continue
+        found.add(uuid)
+        ordered = sorted((by_uuid[one] for one in each), key=lambda one: (one.issued or date.min, _folio(one)))
+        names = _join([f"{_folio(one)} del {_day(one.issued)}" for one in ordered])
+        if len(set(days.values())) == 1:
+            text = f"{names} traen el mismo pago del {_day(next(iter(days.values())))} por {invoice.total:,.2f}"
+        else:
+            told = _join([f"{_folio(one)} dice {_day(days[one.uuid])}" for one in ordered])
+            row = context.control.get(uuid)
+            books = f"; en contabilidad se pagó el {_day(row.paid)}" if row and row.paid else ""
+            text = f"{names} pagan cada uno la factura completa por {invoice.total:,.2f}, con distinta fecha de pago: {told}{books}"
+        add(invoice, "repeated", text + ". Ninguno aparece cancelado")
+        for one in ordered:
+            for other in ordered:
+                if one is not other:
+                    pairs[one.uuid, other.uuid].append(_folio(invoice))
+    for (one, other), invoices in pairs.items():
+        twin = by_uuid[other]
+        what = f"la factura {invoices[0]} también está pagada" if len(invoices) == 1 else f"las facturas {_join(invoices)} también están pagadas"
+        add(by_uuid[one], "repeated", f"{what} en {_folio(twin)} del {_day(twin.issued)}, que tampoco aparece cancelado")
+    return found
 
 
 def _technical(item: Xml, add) -> None:
@@ -538,49 +624,53 @@ def _parties(item: Xml, expected: dict[str, str], add) -> None:
         if value and expected[name] and value != expected[name]:
             add(item, name, f"dice {value} y debe decir {expected[name]}")
     if item.kind in ("I", "E") and item.use == "S01":
-        add(item, "use_none")
+        add(item, "use_none", "trae uso S01 y debe decir en qué se usa, por ejemplo G03, gastos en general")
     elif item.kind == "I" and item.use == "G02":
-        add(item, "use_returns")
+        add(item, "use_returns", "trae uso G02, que es para notas de crédito, y es una factura de ingreso")
     elif item.kind == "E" and item.use and item.use != "G02":
-        add(item, "use_credit", item.use)
+        add(item, "use_credit", f"trae uso {item.use} y lo usual es G02")
     regimes = PERSON_REGIMES if len(item.issuer) == 13 else COMPANY_REGIMES
     if item.issuer_regime and item.issuer_regime not in regimes:
         kind = "física" if len(item.issuer) == 13 else "moral"
         add(item, "issuer_regime", f"persona {kind} con régimen {item.issuer_regime}")
 
 
-def _payment(item: Xml, context: Context, complements: dict[str, Decimal], payers: dict[str, list[Xml]], add) -> None:
+def _payment(item: Xml, context: Context, complements: dict[str, list[tuple[Xml, date, Decimal]]], repeated: set[str], add) -> None:
     row = context.control.get(item.uuid)
     paid = row.paid if row else None
-    bank = f"en Bancos se pagó el {_day(paid)}" if paid else ""
+    bank = f"; en Bancos se pagó el {_day(paid)}" if paid else ""
+    cash = f"{item.total * item.rate:,.2f} con forma de pago 01, efectivo{bank}"
     fuel = any(key in FUEL for key, _, _ in item.concepts)
     if fuel and item.form == "01":
-        add(item, "fuel_cash", bank)
+        add(item, "fuel_cash", cash)
     elif item.form == "01" and item.total * item.rate > CASH_LIMIT:
-        add(item, "cash", bank)
+        add(item, "cash", cash)
     if fuel and not item.fuel_permit and item.issued and item.issued >= FUEL_SINCE:
-        add(item, "fuel_permit")
+        add(item, "fuel_permit", f"es del {_day(item.issued)} y se exige desde el {_day(FUEL_SINCE)}")
     if item.method == "PUE":
         if item.form == "99":
-            add(item, "pue_99")
+            add(item, "pue_99", f"dice que ya está pagada, pero su forma de pago es «por definir»{bank}")
         if paid and item.issued and (paid.year, paid.month) > (item.issued.year, item.issued.month):
-            add(item, "pue_later", _day(paid))
+            add(item, "pue_later", f"es del {_day(item.issued)} y se pagó el {_day(paid)}")
     elif item.method == "PPD":
         if item.form and item.form != "99":
-            add(item, "ppd_form", item.form)
+            add(item, "ppd_form", f"trae forma de pago {item.form} y debe ser 99, por definir")
         if item.uuid not in complements:
             if paid and context.today > complement_limit(paid):
-                add(item, "no_complement", f"pagada el {_day(paid)}")
-        elif complements[item.uuid] > item.total + TOLERANCE:
-            found = sorted(payers[item.uuid], key=lambda one: one.issued or date.min)
-            add(item, "overpaid", f"{complements[item.uuid]:,.2f} contra {item.total:,.2f}, pagada en "
-                + (f"{len(found)} complementos: " if len(found) > 1 else "el complemento ")
-                + _join([f"{_folio(one)} del {_day(one.issued)}" for one in found]))
+                add(item, "no_complement", f"se pagó el {_day(paid)} por {row.paid_amount:,.2f}, el límite para emitirlo fue el {_day(complement_limit(paid))} y no está entre los XML descargados")
+        elif item.uuid not in repeated and (said := sum(amount for _, _, amount in complements[item.uuid])) > item.total + TOLERANCE:
+            each: dict[str, list] = {}
+            for one, _, amount in complements[item.uuid]:
+                each.setdefault(one.uuid, [one, ZERO])[1] += amount
+            names = _join([f"{_folio(one)} del {_day(one.issued)} por {amount:,.2f}" for one, amount in each.values()])
+            books = f"; en contabilidad se pagaron {row.paid_amount:,.2f}" if paid else ""
+            add(item, "overpaid", f"la factura es de {item.total:,.2f} y "
+                + (f"sus {len(each)} complementos suman {said:,.2f}: {names}" if len(each) > 1 else f"el complemento {names}") + books)
     if paid and item.issued:
         # Una persona física se deduce al pagarla; lo pagado antes lleva factura del ejercicio.
         later = paid.year > item.issued.year and len(item.issuer) == 13
         if paid.year < item.issued.year or later:
-            add(item, "other_year", f"factura de {item.issued.year}, pago de {paid.year}")
+            add(item, "other_year", f"la factura es del {_day(item.issued)} y se pagó el {_day(paid)}")
 
 
 def _paid_days(item: Xml, context: Context) -> dict[date, Decimal]:
@@ -624,7 +714,7 @@ def _pair(said: dict[date, Decimal], booked: dict[date, Decimal], close: bool) -
     return sorted(pairs), left
 
 
-def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add) -> None:
+def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, repeated: set[str], add) -> None:
     """Fecha e importe de los complementos contra el pago registrado en contabilidad."""
 
     booked_days = [row.paid for row in context.control.values() if row.paid]
@@ -653,7 +743,8 @@ def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add)
         close = not known or abs(total - paid) <= TOLERANCE
         twice = known and paid > invoice.total * Decimal("1.01") + TOLERANCE
         if twice:
-            add(invoice, "pay_twice", f"{paid:,.2f} contra {invoice.total:,.2f}")
+            booked_text = _join([f"{money:,.2f} el {_day(day)}" for day, money in sorted(booked.items())])
+            add(invoice, "pay_twice", f"la factura es de {invoice.total:,.2f} y con el folio {name} se registró {booked_text}")
         pairs, left = _pair(days, booked, close and bool(booked))
         for day, other in pairs:
             key, detail = "", ""
@@ -666,10 +757,14 @@ def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add)
             else:
                 if day != other:
                     key = "pay_date" if (day.year, day.month) == (other.year, other.month) else "pay_month"
-                    detail = f"complemento {_day(day)}, contabilidad {_day(other)}"
-                if not close and not twice and abs(days[day] - booked[other]) > TOLERANCE:
+                    apart = abs((day - other).days)
+                    detail = (f"el complemento dice {_day(day)} y contabilidad {_day(other)}, {apart} día{'s' if apart > 1 else ''} "
+                              f"{'antes' if other < day else 'después'}")
+                if uuid not in repeated and not close and not twice and abs(days[day] - booked[other]) > TOLERANCE:
                     for source in sources[uuid, day]:
-                        details[source.uuid, "pay_amount"].append(f"factura {name}, {who} {days[day]:,.2f}, contabilidad {booked[other]:,.2f}")
+                        details[source.uuid, "pay_amount"].append(
+                            f"factura {name}, {who} por {days[day]:,.2f} y contabilidad por {booked[other]:,.2f}, "
+                            f"diferencia de {abs(days[day] - booked[other]):,.2f}")
             books = f"{_day(other)} por {booked[other]:,.2f}" if other else "sin pago registrado"
             line = f"{who}, {_day(day)} por {days[day]:,.2f} en total" if len(several) > 1 else f"{who} {_day(day)} por {days[day]:,.2f}"
             text = f"Factura {name}: {line}; contabilidad {books}."
@@ -690,15 +785,15 @@ def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add)
 def _complement(item: Xml, by_uuid: dict[str, Xml], add) -> None:
     for payment in item.payments:
         if payment.form == "01" and payment.amount > CASH_LIMIT:
-            add(item, "cash_complement", f"{payment.amount:,.2f}")
+            add(item, "cash_complement", f"{payment.amount:,.2f} con forma de pago 01, efectivo, el {_day(payment.day)}")
         if payment.form == "99":
-            add(item, "complement_99")
+            add(item, "complement_99", f"el pago del {_day(payment.day)} por {payment.amount:,.2f} no dice cómo se pagó")
         if item.issued and item.issued > complement_limit(payment.day):
-            add(item, "late_complement", f"pago del {_day(payment.day)}")
+            add(item, "late_complement", f"se emitió el {_day(item.issued)}; el pago fue del {_day(payment.day)} y el límite era el {_day(complement_limit(payment.day))}")
         for document, _ in payment.documents:
             invoice = by_uuid.get(document)
             if invoice is not None and invoice.method == "PUE":
-                add(item, "pue_complement", (invoice.series + invoice.folio) or document[:8])
+                add(item, "pue_complement", f"la factura {_folio(invoice)} del {_day(invoice.issued)} es PUE, ya se dio por pagada al emitirse")
 
 
 def _taxes(item: Xml, add) -> None:
@@ -716,15 +811,25 @@ def _taxes(item: Xml, add) -> None:
             add(item, "vat_border")
 
 
+def _concept(item: Xml, matches) -> str:
+    """El concepto que originó la alerta, con su clave."""
+
+    for key, text, _ in item.concepts:
+        if matches(key, resico.plain(text)):
+            text = " ".join(text.split())
+            return f"concepto «{text[:60]}{'…' if len(text) > 60 else ''}», clave {key}"
+    return ""
+
+
 def _withholdings(item: Xml, add) -> None:
     person, vat, service = len(item.issuer) == 13, item.vat_total, any(key.startswith(SERVICES) for key, _, _ in item.concepts)
     ten = _cents(item.base * Decimal("0.1"))
     if person and item.issuer_regime in ("606", "612"):
         if not item.isr_withheld:
             if item.issuer_regime == "606":
-                add(item, "rent", f"debía ser {ten:,.2f}")
+                add(item, "rent", f"no trae ISR retenido; debía ser {ten:,.2f}, el 10% de {item.base:,.2f}")
             elif service:
-                add(item, "fees", f"el ISR del 10% sería {ten:,.2f}")
+                add(item, "fees", f"{_concept(item, lambda key, _: key.startswith(SERVICES))}; no trae ISR retenido y el 10% sería {ten:,.2f}")
         else:
             taxed = sum((line[2] for line in item.vat if line[3]), ZERO)
             if taxed and abs(item.isr_withheld - taxed / 10) > max(TOLERANCE, taxed / 500):
@@ -734,13 +839,13 @@ def _withholdings(item: Xml, add) -> None:
     if not vat or item.vat_withheld:
         return
     if person and item.issuer_regime == "626" and service:
-        add(item, "vat_services", f"serían {_cents(vat * 2 / 3):,.2f}")
+        add(item, "vat_services", f"{_concept(item, lambda key, _: key.startswith(SERVICES))}; trae IVA de {vat:,.2f} y ninguna retención, serían {_cents(vat * 2 / 3):,.2f}")
     words = [(key, resico.plain(text), amount) for key, text, amount in item.concepts]
     if person and any(COMMISSION.search(text) for _, text, _ in words):
-        add(item, "commission", f"serían {_cents(vat * 2 / 3):,.2f}")
-    freight = sum((amount for key, _, amount in words if key.startswith(("7810", "7812"))), ZERO)
+        add(item, "commission", f"{_concept(item, lambda _, text: COMMISSION.search(text))}; trae IVA de {vat:,.2f} y ninguna retención, serían {_cents(vat * 2 / 3):,.2f}")
+    freight = sum((amount for key, _, amount in words if key.startswith(FREIGHT)), ZERO)
     if freight:
-        add(item, "freight", f"serían {_cents(freight * Decimal('0.04')):,.2f}")
+        add(item, "freight", f"{_concept(item, lambda key, _: key.startswith(FREIGHT))}; no trae la retención, serían {_cents(freight * Decimal('0.04')):,.2f}")
     # La clave 76 es la recolección de basura: un servicio, no la compra del desperdicio.
     if any(SCRAP.search(text) and not key.startswith("76") for key, text, _ in words):
-        add(item, "scrap")
+        add(item, "scrap", f"{_concept(item, lambda key, text: SCRAP.search(text) and not key.startswith('76'))}; trae IVA de {vat:,.2f} y ninguna retención")
