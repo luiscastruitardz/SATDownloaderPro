@@ -179,6 +179,26 @@ class RuleTests(Folder):
         self.assertEqual(rows[U[7]].wrong, "PPD pagada sin complemento de pago: falta el del pago del 18/11/2026 por 560.00")
         self.assertEqual(len(rows[U[5]].compared), 2)
 
+    def test_late_complement_of_the_same_month_is_fine(self):
+        for index, folio in ((1, 101), (2, 102), (3, 103)):
+            self.write(U[index], invoice(U[index], method="PPD", change=((' Fecha="', f' Folio="{folio}" Fecha="'),)))
+        self.write(U[11], payment(U[11], U[1], issued="2026-12-14", paid="2026-11-16"))  # después del límite y otro día del mismo mes
+        self.write(U[12], payment(U[12], U[2], paid="2026-11-13"))  # solo otro día del mismo mes
+        self.write(U[13], payment(U[13], U[3], issued="2026-12-14", paid="2026-11-30"))  # después del límite y otro mes
+        control = [(U[1], datetime(2026, 11, 17)), (U[2], datetime(2026, 11, 15)), (U[3], datetime(2026, 12, 1))]
+        review = self.load(bank_files=[self.book(control)])
+        rows = {row.xml.uuid: row for row in review.rows}
+        self.assertEqual([(rows[U[index]].state, rows[U[index]].incidences, rows[U[index]].alert) for index in (11, 12, 13)], [
+            ("OK con observaciones", "Actualizar visor", True), ("OK con observaciones", "Fecha distinta, mismo mes", False),
+            ("Corregir", "Fecha de pago distinta · Actualizar visor", True)])
+        self.assertIn("Fecha de pago distinta a contabilidad: el complemento dice 16/11/2026", rows[U[11]].wrong)  # sigue en el detalle
+        self.assertEqual(xml_review.visor_notice(review.rows), "Actualizar visor de noviembre de 2026: 2 complementos emitidos después.")
+        self.assertEqual(xml_review.summary(review.rows), "9 OK (2 con observaciones), 0 por revisar y 1 por corregir")  # con las 4 facturas base
+        accepted = xml_review.Accepted(self.base / "aceptadas")
+        accepted.accept(rows[U[11]], "Ya bajé el visor")
+        accepted.split(rows[U[11]])
+        self.assertEqual((rows[U[11]].state, rows[U[11]].alert), ("OK (aceptada)", False))
+
     def test_policy(self):
         self.write(U[1], invoice(U[1], method="PPD"))
         self.write(U[2], payment(U[2], U[1]))
@@ -268,7 +288,7 @@ class RuleTests(Folder):
         for key, rule in xml_rules.RULES.items():
             self.assertTrue(rule.name and rule.law and rule.ask, key)
             self.assertIn(rule.group, xml_rules.GROUPS)
-            self.assertIn(rule.level, xml_review.ALERTS)
+            self.assertIn(rule.level, xml_rules.LEVELS)
 
 
 class SealTests(unittest.TestCase):
@@ -410,9 +430,9 @@ class ReviewTests(Folder):
         self.assertEqual(xml_review.warning(rows), "1 factura(s) del mes están por corregir en «XML Descargados»: PUE con forma de pago 99 (1).")
         self.assertEqual(xml_review.warning([row for row in rows if row.state == xml_review.OK]), "")
         book = load_workbook(xml_review.write_excel(rows, "Prueba", self.base / "salida" / "x.xlsx", ["Nota"]))
-        self.assertEqual(book.sheetnames, ["Resumen", "Por corregir", "Por revisar", "Qué pedir", "Todos"])
+        self.assertEqual(book.sheetnames, ["Resumen", "Por corregir", "Por revisar", "Con observaciones", "Qué pedir", "Todos"])
         self.assertEqual([cell.value for cell in book["Por corregir"][1]][:6], ["Estatus", "Qué está mal", "Detalle", "Fecha", "Proveedor", "Total"])
-        self.assertEqual([book[name].max_row for name in book.sheetnames[1:]], [2, 2, 2, 7])
+        self.assertEqual([book[name].max_row for name in book.sheetnames[1:]], [2, 2, 1, 2, 7])
         self.assertIn(book["Qué pedir"]["C2"].value, xml_rules.CATALOG)
         self.assertTrue(re.search("PUE", book["Qué pedir"]["D2"].value))
 

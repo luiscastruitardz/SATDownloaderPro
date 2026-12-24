@@ -63,10 +63,10 @@ COMPARED_LINES = 6
 """Comparaciones contra contabilidad que se muestran abajo de la lista."""
 STATE, WRONG, DAY, SUPPLIER, TOTAL, POLICY = range(6)
 COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Tipo", "Serie", "Folio", "Folio fiscal", "Método", "Forma", "Estado SAT")
-WIDTHS = (110, 270, 115, 230, 105, 190, 125, 75, 60, 110, 290, 65, 60, 100)
+WIDTHS = (165, 270, 115, 230, 105, 190, 125, 75, 60, 110, 290, 65, 60, 100)
 COLORS = {
     xml_review.OK: theme.GREEN, xml_review.ACCEPTED: theme.GREEN, xml_review.REVIEW: theme.AMBER, xml_review.FIX: theme.RED,
-    xml_review.CANCELLED: theme.MUTED, xml_review.UNCHECKED: theme.MUTED,
+    xml_rules.NOTE: theme.GREEN, xml_review.CANCELLED: theme.MUTED, xml_review.UNCHECKED: theme.MUTED,
 }
 
 
@@ -470,13 +470,13 @@ class XmlFilesPage(QWidget):
         only = self.alerts.isChecked() and not state and not policy
         self.shown = [
             row for row in rows
-            if (not only or row.state in xml_review.ALERTS) and (not state or row.state == state) and (not sat or row.sat == sat)
+            if (not only or row.alert) and (not state or row.state == state) and (not sat or row.sat == sat)
             and (not method or row.xml.method == method) and (not kind or row.xml.kind == kinds[kind])
             and (not policy or (bool(row.policy) and (row.policy == xml_review.NO_POLICY) == (policy == xml_review.NO_POLICY)))
             and (not rule or any(issue.incidence == rule for issue in row.issues)) and (not words or matches(row, words))
         ]
         if only:
-            self.shown.sort(key=lambda row: row.state != xml_review.FIX)  # primero lo que hay que corregir
+            self.shown.sort(key=lambda row: xml_rules.LEVELS.index(row.state))  # primero lo que hay que corregir
         if self.review:
             self.summary.setText(self._summary(rows))
             notes = [*self.review.notes, *([f"{self.review.copies:,} archivos repetidos no se cuentan."] if self.review.copies else [])]
@@ -492,13 +492,16 @@ class XmlFilesPage(QWidget):
         if self.review.side == ISSUED:
             return f"<b>{len(rows):,} emitidos.</b> Su validación será la segunda etapa."
         count = Counter(row.state for row in rows)
-        fine, wrong = count[xml_review.OK] + count[xml_review.ACCEPTED], count[xml_review.REVIEW] + count[xml_review.FIX]
-        cancelled = f" · {count[xml_review.CANCELLED]:,} cancelados" if count[xml_review.CANCELLED] else ""
-        text = f"<b>{len(rows):,} XML: {fine:,} OK{cancelled}</b>"
-        if not wrong:
-            return text
-        return (f'{text}<br><b style="color: {theme.RED};">{wrong:,} con alerta: {count[xml_review.FIX]:,} por corregir '
-                f"y {count[xml_review.REVIEW]:,} por revisar</b>")
+        fine, wrong = count[xml_review.OK] + count[xml_review.ACCEPTED] + count[xml_rules.NOTE], count[xml_review.REVIEW] + count[xml_review.FIX]
+        cancelled = f" · {count[xml_review.CANCELLED]:,} cancelado{'s' if count[xml_review.CANCELLED] > 1 else ''}" if count[xml_review.CANCELLED] else ""
+        noted = f" ({count[xml_rules.NOTE]:,} con observaciones)" if count[xml_rules.NOTE] else ""
+        text = f"<b>{len(rows):,} XML: {fine:,} OK{noted}{cancelled}</b>"
+        if wrong:
+            text += (f'<br><b style="color: {theme.RED};">{wrong:,} con alerta: {count[xml_review.FIX]:,} por corregir '
+                     f"y {count[xml_review.REVIEW]:,} por revisar</b>")
+        if visor := xml_review.visor_notice(rows):
+            text += f'<br><b style="color: {theme.AMBER};">{visor}</b>'
+        return text
 
     # -- tabla ---------------------------------------------------------
 

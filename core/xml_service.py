@@ -50,7 +50,7 @@ def review(
 
 def news(workspace: Workspace, rfc: str, since: float, progress: Callable[[str], None] = lambda _: None) -> tuple[str, bool]:
     """
-    Resultado de los XML recibidos desde esa hora y si hay algo por corregir.
+    Resultado de los XML recibidos desde esa hora y si hay algo por atender.
     El texto queda vacío si no llegó ninguno.
     """
 
@@ -58,6 +58,7 @@ def news(workspace: Workspace, rfc: str, since: float, progress: Callable[[str],
     found = [row for year in years for row in review(workspace, rfc, xml_review.RECEIVED, year, since, progress).rows if row.is_new]
     if not found:
         return "", False
-    return (f"{len(found):,} XML nuevos validados: {xml_review.summary(found)}.",
-            any(row.state in xml_review.ALERTS for row in found))
+    visor = xml_review.visor_notice(found)
+    return (f"{len(found):,} XML nuevos validados: {xml_review.summary(found)}." + (f" {visor}" if visor else ""),
+            any(row.alert for row in found))
 
