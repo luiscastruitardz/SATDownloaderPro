@@ -22,6 +22,25 @@ Lo que dice «Revisar» se puede aceptar para una factura o para todas las del p
 Lo que dice «Corregir» se acepta factura por factura. Si después aparece otra falla, la factura vuelve a salir.
 Se guarda en Documentos\SATDownloaderPro\Validación\RFC\aceptadas.json.
 
+## Complementos contra contabilidad
+
+De cada factura PPD se compara la fecha de pago y el importe del complemento con el pago registrado en contabilidad:
+
+- La fecha es la del auxiliar de bancos, tarjetas o proveedores que trae el Excel de Bancos, no la del complemento.
+- Si la factura tiene varios pagos se comparan todos, siempre que sumen lo mismo que la columna «Pagado» del control.
+- Otra fecha del mismo mes es «Revisar»; en otro mes es «Corregir», porque cambia el mes en que se acredita el IVA.
+- Los importes de facturas en otra moneda no se comparan; las fechas sí.
+- Al elegir una factura o un complemento, abajo se ve lo que dice cada uno, aunque coincidan.
+
+## Póliza
+
+La columna «Póliza» trae la del registro y la del pago con su mes, según la hoja del control de pagos. No cambia el estatus.
+
+- «Sin póliza»: factura o nota de crédito vigente que no tiene ninguna de las dos, o que todavía no está en el Excel.
+- En los complementos es la póliza del pago de sus facturas.
+- Queda vacía en las canceladas sin póliza, en los complementos de facturas de otro año y si no hay Excel de Bancos.
+- El Excel busca la póliza por folio: si dos proveedores tienen el mismo folio, puede traer la del otro.
+
 ## De dónde salen los datos
 
 - **XML** de Recibidos, del año elegido más el anterior y el siguiente.
@@ -81,6 +100,11 @@ Se guarda en Documentos\SATDownloaderPro\Validación\RFC\aceptadas.json.
 | PUE pagada en un mes posterior | Revisar | Miscelánea 2026 | Debió ser PPD. Decida si pide la sustitución. |
 | Complemento emitido después del día 5 | Revisar | Miscelánea 2026, regla 2.7.1.32 | Revise en qué mes acredita el IVA. |
 | Complemento de una factura PUE | Revisar | Guía de llenado del complemento de pagos | La factura PUE no lleva complemento: revise que no se duplique el IVA. |
+| Fecha de pago en otro mes que contabilidad | Corregir | LIVA 5, fracción III; Guía de llenado del complemento de pagos | Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. El IVA se acredita en el mes del pago. |
+| Importe distinto al pagado en contabilidad | Corregir | LIVA 5, fracción III; Guía de llenado del complemento de pagos | Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. |
+| Fecha de pago distinta a contabilidad | Revisar | Guía de llenado del complemento de pagos | Es el mismo mes. Compare con el estado de cuenta y decida si pide la sustitución o corrige el registro. |
+| Complemento sin pago en contabilidad | Revisar | LIVA 5, fracción III | Revise si falta registrar el pago o si el complemento no corresponde. |
+| En contabilidad se pagó más que la factura | Revisar | LIVA 5, fracción III | Revise si se pagó dos veces o si otro proveedor tiene una factura con el mismo folio. |
 
 ### 4. Comerciales e impuestos
 

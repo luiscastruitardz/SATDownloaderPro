@@ -27,6 +27,7 @@ import base64
 import html
 import re
 import threading
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -104,6 +105,11 @@ RULES: dict[str, Rule] = {
     "pue_later": Rule(3, REVIEW, "PUE pagada en un mes posterior", "Miscelánea 2026", "Debió ser PPD. Decida si pide la sustitución."),
     "late_complement": Rule(3, REVIEW, "Complemento emitido después del día 5", "Miscelánea 2026, regla 2.7.1.32", "Revise en qué mes acredita el IVA."),
     "pue_complement": Rule(3, REVIEW, "Complemento de una factura PUE", "Guía de llenado del complemento de pagos", "La factura PUE no lleva complemento: revise que no se duplique el IVA."),
+    "pay_month": Rule(3, FIX, "Fecha de pago en otro mes que contabilidad", "LIVA 5, fracción III; Guía de llenado del complemento de pagos", "Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento. El IVA se acredita en el mes del pago."),
+    "pay_amount": Rule(3, FIX, "Importe distinto al pagado en contabilidad", "LIVA 5, fracción III; Guía de llenado del complemento de pagos", "Compare con el estado de cuenta: si el registro es correcto, pida la sustitución del complemento."),
+    "pay_date": Rule(3, REVIEW, "Fecha de pago distinta a contabilidad", "Guía de llenado del complemento de pagos", "Es el mismo mes. Compare con el estado de cuenta y decida si pide la sustitución o corrige el registro."),
+    "pay_missing": Rule(3, REVIEW, "Complemento sin pago en contabilidad", "LIVA 5, fracción III", "Revise si falta registrar el pago o si el complemento no corresponde."),
+    "pay_twice": Rule(3, REVIEW, "En contabilidad se pagó más que la factura", "LIVA 5, fracción III", "Revise si se pagó dos veces o si otro proveedor tiene una factura con el mismo folio."),
     # 4. Comerciales e impuestos
     "total": Rule(4, FIX, "El total no cuadra", "Anexo 20", "Pida la sustitución de la factura."),
     "vat_math": Rule(4, FIX, "El IVA no corresponde a su tasa", "LIVA 5, fracción II", "Pida la sustitución de la factura."),
@@ -213,6 +219,7 @@ class Xml:
 
 _SEAL = threading.local()
 _PREPARE = threading.Lock()
+PREPARE_TRIES = 5
 _RSA = b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00"
 
 
@@ -224,18 +231,31 @@ class _Local(etree.Resolver):
         return self.resolve_filename(str(path), context) if path.exists() else self.resolve_empty(context)
 
 
+def prepare_seal() -> None:
+    """
+    Prepara la hoja del SAT para este hilo. libxml2 a veces la lee mal si
+    otro hilo está leyendo XML: por eso se hace antes de empezar y se repite.
+    """
+
+    source = Paths.RESOURCES / "sat" / "cadenaoriginal_4_0.xslt"
+    _SEAL.transform = None
+    if not source.exists():
+        return
+    for _ in range(PREPARE_TRIES):
+        parser = etree.XMLParser()
+        parser.resolvers.add(_Local())
+        try:
+            with _PREPARE:
+                _SEAL.transform = etree.XSLT(etree.parse(str(source), parser))
+            return
+        except (etree.XMLSyntaxError, etree.XSLTParseError):
+            time.sleep(0.05)
+
+
 def _original_string(root) -> str | None:
-    transform = getattr(_SEAL, "transform", False)
-    if transform is False:
-        source = Paths.RESOURCES / "sat" / "cadenaoriginal_4_0.xslt"
-        transform = None
-        if source.exists():
-            parser = etree.XMLParser()
-            parser.resolvers.add(_Local())
-            with _PREPARE:  # libxml2 falla si dos hilos la preparan a la vez
-                transform = etree.XSLT(etree.parse(str(source), parser))
-        _SEAL.transform = transform
-    return None if transform is None else str(transform(root))
+    if not hasattr(_SEAL, "transform"):
+        prepare_seal()
+    return None if _SEAL.transform is None else str(_SEAL.transform(root))
 
 
 def _public_key(certificate: bytes):
@@ -264,11 +284,17 @@ def check_seal(root) -> bool | None:
         return None
     if key is None or original is None:
         return None
-    try:
-        key.verify(seal, original.encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
-        return True
-    except InvalidSignature:
-        return False
+    for last in (False, True):
+        try:
+            key.verify(seal, original.encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
+            return True
+        except InvalidSignature:
+            if not last:  # antes de acusar al archivo, se comprueba con la hoja recién preparada
+                prepare_seal()
+                original = _original_string(root)
+                if original is None:
+                    return None
+    return False
 
 
 def _clean(text: str | None) -> str:
@@ -382,6 +408,10 @@ class Context:
     """Pagos del Excel de Bancos."""
     bank: list[duplicates.Transfer] | None = None
     lists: list[efos_69b.SatList] = field(default_factory=list)
+    payments: dict[str, list[list[tuple[date, Decimal]]]] = field(default_factory=dict)
+    """Pagos de los auxiliares por folio de factura (bank_book.read_payments)."""
+    compared: dict[str, list[str]] = field(default_factory=dict)
+    """Resultado: complementos y facturas PPD con lo que dice cada uno y lo que dice contabilidad."""
 
 
 def _day(value: date | None) -> str:
@@ -435,6 +465,7 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
             for document, amount in payment.documents:
                 complements[document] += amount
 
+    _registered(mine, by_uuid, context, add)
     for item in live:
         _technical(item, add)
         if item.receiver != context.rfc:
@@ -532,6 +563,106 @@ def _payment(item: Xml, context: Context, complements: dict[str, Decimal], add) 
         later = paid.year > item.issued.year and len(item.issuer) == 13
         if paid.year < item.issued.year or later:
             add(item, "other_year", f"factura de {item.issued.year}, pago de {paid.year}")
+
+
+def _paid_days(item: Xml, context: Context) -> dict[date, Decimal]:
+    """Pagos de la factura en contabilidad, por día."""
+
+    row = context.control.get(item.uuid)
+    if row is None or row.paid is None:
+        return {}
+    lines = [(row.paid, row.paid_amount)]
+    for key in (item.series + item.folio, item.folio):
+        for option in context.payments.get(key.strip().upper(), ()):
+            # El folio puede ser de otro proveedor: solo sirve si da lo mismo que el control.
+            if row.paid in {day for day, _ in option} and abs(sum(money for _, money in option) - row.paid_amount) <= TOLERANCE:
+                lines = option
+                break
+        else:
+            continue
+        break
+    days: dict[date, Decimal] = defaultdict(lambda: ZERO)
+    for day, money in lines:
+        days[day] += money
+    return dict(days)
+
+
+def _pair(said: dict[date, Decimal], booked: dict[date, Decimal], close: bool) -> tuple[list[tuple[date, date | None]], list[date]]:
+    """Qué pago de contabilidad corresponde a cada complemento, y los que quedaron sin complemento."""
+
+    pairs: list[tuple[date, date | None]] = [(day, day) for day in said if day in booked]
+    left = [day for day in booked if day not in said]
+    waiting = sorted(day for day in said if day not in booked)
+    for exact in (True, False):  # primero los del mismo importe
+        for day in list(waiting):
+            options = [other for other in left if not exact or abs(booked[other] - said[day]) <= TOLERANCE]
+            if options:
+                other = min(options, key=lambda one: abs(one - day))
+                pairs.append((day, other))
+                left.remove(other)
+                waiting.remove(day)
+    # Contabilidad puede registrar junto lo que el proveedor separó en varios días.
+    pairs += [(day, min(booked, key=lambda one: abs(one - day)) if close else None) for day in waiting]
+    return sorted(pairs), left
+
+
+def _registered(mine: list[Xml], by_uuid: dict[str, Xml], context: Context, add) -> None:
+    """Fecha e importe de los complementos contra el pago registrado en contabilidad."""
+
+    booked_days = [row.paid for row in context.control.values() if row.paid]
+    if not booked_days:
+        return
+    first, last = min(booked_days), max(booked_days)
+    said: dict[str, dict[date, Decimal]] = defaultdict(lambda: defaultdict(lambda: ZERO))
+    sources: dict[tuple[str, date], list[Xml]] = defaultdict(list)
+    for item in mine:
+        for payment in item.payments:
+            for document, money in payment.documents:
+                said[document][payment.day] += money
+                if item not in sources[document, payment.day]:
+                    sources[document, payment.day].append(item)
+
+    details: dict[tuple[str, str], list[str]] = defaultdict(list)
+    lines: dict[str, list[tuple[bool, str]]] = defaultdict(list)
+    for uuid, days in said.items():
+        invoice, row = by_uuid.get(uuid), context.control.get(uuid)
+        if invoice is None or row is None or invoice.method != "PPD" or uuid in context.cancelled:
+            continue
+        name = invoice.series + invoice.folio or uuid[:8]
+        booked = _paid_days(invoice, context)
+        total, paid = sum(days.values()), sum(booked.values())
+        known = invoice.currency == "MXN" and bool(paid)
+        close = not known or abs(total - paid) <= TOLERANCE
+        twice = known and paid > invoice.total * Decimal("1.01") + TOLERANCE
+        if twice:
+            add(invoice, "pay_twice", f"{paid:,.2f} contra {invoice.total:,.2f}")
+        pairs, left = _pair(days, booked, close and bool(booked))
+        for day, other in pairs:
+            key, detail = "", ""
+            if other is None:
+                if first <= day <= last:
+                    key, detail = "pay_missing", f"factura {name}, pago del {_day(day)} por {days[day]:,.2f}"
+            else:
+                if day != other:
+                    key = "pay_date" if (day.year, day.month) == (other.year, other.month) else "pay_month"
+                    detail = f"complemento {_day(day)}, contabilidad {_day(other)}"
+                if not close and not twice and abs(days[day] - booked[other]) > TOLERANCE:
+                    for source in sources[uuid, day]:
+                        details[source.uuid, "pay_amount"].append(f"factura {name}, complemento {days[day]:,.2f}, contabilidad {booked[other]:,.2f}")
+            books = f"{_day(other)} por {booked[other]:,.2f}" if other else "sin pago registrado"
+            text = f"Factura {name}: complemento {_day(day)} por {days[day]:,.2f}; contabilidad {books}."
+            for source in sources[uuid, day]:
+                if key:
+                    details[source.uuid, key].append(detail)
+                lines[source.uuid].append((not key, text))
+            lines[uuid].append((not key, text))
+        for day in left:
+            if not close and not twice and paid > total and context.today > complement_limit(day):
+                add(invoice, "no_complement", f"falta el del pago del {_day(day)} por {booked[day]:,.2f}")
+    for (uuid, key), texts in details.items():
+        texts = list(dict.fromkeys(texts))
+        add(by_uuid[uuid], key, "; ".join(texts[:2]) + (f" y {len(texts) - 2} más" if len(texts) > 2 else ""))
+    context.compared = {uuid: [text for _, text in sorted(found, key=lambda one: one[0])] for uuid, found in lines.items()}
 
 
 def _complement(item: Xml, by_uuid: dict[str, Xml], add) -> None:

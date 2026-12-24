@@ -11,6 +11,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal as D
 from pathlib import Path
+from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -82,13 +83,21 @@ class Folder(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\r\n".join([head, *lines]), encoding="utf-8")
 
-    def book(self, paid):
+    def book(self, paid, movements=()):
+        """Control de pagos (folio fiscal, fecha y, si no es 1,160, importe) y auxiliar de bancos (folio, fecha e importe)."""
+
         path = self.base / "bancos.xlsx"
         book = Workbook()
         book.active.title = "CFDI Microsip"
         book.active.append(["Fecha", "UUID", "Metodo de Pago", "Total MXN", "Estatus SAT", "Fecha Pago", "Pagado", "Fecha CP", "Importe CP"])
-        for uuid, day in paid:
-            book.active.append([datetime(2026, 11, 5), uuid, "", 1160, "VIGENTE", day, 1160, None, 0])
+        for uuid, day, *money in paid:
+            book.active.append([datetime(2026, 11, 5), uuid, "", 1160, "VIGENTE", day, *(money or [1160]), None, 0])
+        if movements:
+            sheet = book.create_sheet("Aux Bancos")
+            sheet.append(["Auxiliar de bancos"])
+            sheet.append(["Fecha", "Póliza", "Referencia", "Descripción", "Debe", "Haber"])
+            for folio, day, money in movements:
+                sheet.append([day, "E 1", folio, "PAGO", None, money])
         book.save(path)
         return path
 
@@ -142,6 +151,57 @@ class RuleTests(Folder):
             U[7]: ["overpaid"], U[9]: ["late_complement"], U[10]: ["complement_99", "pue_complement"], U[11]: ["pue_later"], U[12]: ["other_year"]})
         early = self.keys(today=date(2026, 12, 5), **options)
         self.assertNotIn(U[6], early)  # el proveedor tiene hasta el día 5 del mes siguiente
+
+    def test_complement_against_the_books(self):
+        def ppd(index, folio, **options):
+            self.write(U[index], invoice(U[index], method="PPD", change=((' Fecha="', f' Folio="{folio}" Fecha="'),), **options))
+
+        for index, folio in ((1, 101), (2, 102), (3, 103), (4, 104), (5, 105), (6, 106), (7, 107)):
+            ppd(index, folio, subtotal="1000.00")
+        self.write(U[11], payment(U[11], U[1]))  # igual
+        self.write(U[12], payment(U[12], U[2], paid="2026-11-13"))  # mismo mes
+        self.write(U[13], payment(U[13], U[3], issued="2026-11-04", paid="2026-10-30"))  # otro mes
+        self.write(U[14], payment(U[14], U[4], amount="900.00"))  # otro importe
+        self.write(U[15], payment(U[15], U[5], amount="600.00", paid="2026-11-10"))  # dos pagos: el control solo trae el primero
+        self.write(U[16], payment(U[16], U[5], amount="560.00", paid="2026-11-18"))
+        self.write(U[17], payment(U[17], U[6]))  # contabilidad no lo tiene
+        self.write(U[18], payment(U[18], U[7], amount="600.00", paid="2026-11-10"))  # falta el complemento del segundo pago
+        paid = [(U[index], datetime(2026, 11, 15)) for index in (1, 2, 3, 4)]
+        paid += [(U[5], datetime(2026, 11, 10)), (U[6], None, 0), (U[7], datetime(2026, 11, 10)), (U[50], datetime(2026, 11, 1)), (U[51], datetime(2026, 11, 30))]
+        movements = [(folio, datetime(2026, 11, day), money) for folio in (105, "107") for day, money in ((10, 600), (18, 560))]
+        review = self.load(bank_files=[self.book(paid, movements)])
+        self.assertEqual({uuid: keys for uuid, keys in self.keys(review).items() if uuid not in (U[50], U[51])}, {
+            U[12]: ["pay_date"], U[13]: ["pay_month"], U[14]: ["pay_amount"], U[17]: ["pay_missing"], U[7]: ["no_complement"]})
+        rows = {row.xml.uuid: row for row in review.rows}
+        self.assertEqual(rows[U[11]].compared, ["Factura 101: complemento 15/11/2026 por 1,160.00; contabilidad 15/11/2026 por 1,160.00."])
+        self.assertEqual(rows[U[12]].wrong, "Fecha de pago distinta a contabilidad: complemento 13/11/2026, contabilidad 15/11/2026")
+        self.assertEqual(rows[U[14]].wrong, "Importe distinto al pagado en contabilidad: factura 104, complemento 900.00, contabilidad 1,160.00")
+        self.assertEqual(rows[U[7]].wrong, "PPD pagada sin complemento de pago: falta el del pago del 18/11/2026 por 560.00")
+        self.assertEqual(len(rows[U[5]].compared), 2)
+
+    def test_policy(self):
+        self.write(U[1], invoice(U[1], method="PPD"))
+        self.write(U[2], payment(U[2], U[1]))
+        self.write(U[3], invoice(U[3]))
+        self.write(U[4], invoice(U[4], subtotal="12.00", vat="1.92"))
+        self.write(U[5], invoice(U[5], subtotal="13.00", vat="2.08"))
+        self.metadata([(U[5], "2026-11-09 08:00:00")])
+        path = self.base / "bancos.xlsx"
+        book = Workbook()
+        book.active.append(["UUID", "Fecha Reg", "Poliza Reg", "Fecha Pago", "Poliza Pago", "Pagado", "Fecha CP"])
+        book.active.append([U[1], datetime(2026, 11, 6), "C 774", datetime(2026, 11, 15), "E 409", 1160, None])
+        book.active.append([U[3], None, "SIN R", None, "SIN P", 0, None])
+        book.save(path)
+        rows = {row.xml.uuid: row for row in self.load(bank_files=[path]).rows}
+        self.assertEqual([rows[U[index]].policy for index in range(1, 6)],
+                         ["C 774 (nov) · pago E 409 (nov)", "pago E 409 (nov)", "Sin póliza", "Sin póliza", ""])
+        self.assertEqual((rows[U[3]].state, self.load().rows[0].policy), ("OK", ""))  # no cambia el estatus; sin Bancos no se sabe
+
+    def test_folio_of_another_supplier(self):
+        self.write(U[1], invoice(U[1], method="PPD"))
+        self.write(U[2], payment(U[2], U[1]))
+        review = self.load(bank_files=[self.book([(U[1], datetime(2026, 11, 15), 3000)])])
+        self.assertEqual(self.keys(review), {U[1]: ["pay_twice"]})  # el complemento no se señala
 
     def test_taxes(self):
         self.write(U[1], invoice(U[1], change=(('Total="1160.00"', 'Total="1170.00"'),)))
@@ -214,6 +274,21 @@ class SealTests(unittest.TestCase):
         self.assertIs(xml_rules.check_seal(root), False)  # alguien cambió el importe
         root.set("Certificado", "AAAA")
         self.assertIsNone(xml_rules.check_seal(root))
+
+
+class PrepareTests(unittest.TestCase):
+    def test_the_seal_sheet_is_read_again_if_it_fails(self):
+        real, calls = etree.parse, []
+
+        def parse(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                etree.fromstring("<a:b/>")  # el error que da libxml2 cuando otro hilo está leyendo
+            return real(*args)
+
+        with mock.patch.object(xml_rules.etree, "parse", parse), mock.patch.object(xml_rules.time, "sleep"):
+            xml_rules.prepare_seal()
+        self.assertEqual((len(calls), xml_rules._SEAL.transform is not None), (2, True))
 
 
 class ReviewTests(Folder):

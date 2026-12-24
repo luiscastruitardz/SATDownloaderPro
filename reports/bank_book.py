@@ -9,15 +9,22 @@ Descripción:
     Dónde está el Excel de Bancos de cada empresa. Siempre es
     EMPRESAS\\<empresa>\\BANCOS\\BANCOS <año> <empresa>.xlsx, así que no se
     pide: trae el control de pagos y los auxiliares de IVA y retenciones.
+    También lee los pagos de cada factura que registró contabilidad.
 ===============================================================================
 """
 
 from __future__ import annotations
 
 import re
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
-from reports.tax_sources import plain
+from reports.tax_sources import _day, _sheets, amount, plain
+
+PAYMENT_SHEETS = {"aux bancos": ("bancos", "referencia", "haber"), "tarjetas cto": ("bancos", "referencia", "haber"),
+                  "proveedores": ("proveedores", "folio factura", "debe")}
+"""De qué columnas sale el pago en cada auxiliar."""
 
 
 def folder(root: Path, company: str) -> Path | None:
@@ -45,3 +52,29 @@ def find(root: Path, company: str, year: int) -> Path | None:
         if match:
             books[int(match[1])] = path
     return books[min(books, key=lambda item: (abs(item - year), -item))] if books else None
+
+
+def read_payments(path: Path | str) -> dict[str, list[list[tuple[date, Decimal]]]]:
+    """
+    Pagos registrados en contabilidad por folio de factura: los de bancos y
+    tarjetas, y aparte los de proveedores, porque son los mismos pagos. El
+    control de pagos solo trae la fecha del primero.
+    """
+
+    found: dict[str, dict[str, list[tuple[date, Decimal]]]] = {}
+    for name, rows in _sheets(path, tuple(PAYMENT_SHEETS)):
+        if plain(name) not in PAYMENT_SHEETS:
+            continue
+        source, *columns = PAYMENT_SHEETS[plain(name)]
+        header = next((index for index, row in enumerate(rows[:15]) if {"fecha", *columns} <= {plain(cell) for cell in row}), None)
+        if header is None:
+            continue
+        labels = [plain(cell) for cell in rows[header]]
+        when, folio, paid = (labels.index(label) for label in ("fecha", *columns))
+        for row in rows[header + 1:]:
+            value, day = row[folio], _day(row[when])
+            key = str(int(value) if isinstance(value, float) and value.is_integer() else value).strip().upper()
+            money = amount(row[paid])
+            if key and day and money:
+                found.setdefault(key, {}).setdefault(source, []).append((day, money))
+    return {key: list(sources.values()) for key, sources in found.items()}

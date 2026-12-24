@@ -20,9 +20,10 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections import Counter
 from datetime import date
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -47,19 +50,20 @@ from reports import xml_review, xml_rules
 from reports.tax_sources import plain
 from reports.xml_review import ISSUED, RECEIVED, Review, Row
 from ui import logic, theme
-from ui.pages.diot import _item, _table, money
+from ui.pages.diot import money
 from ui.pages.reports import reports_folder
 from ui.widgets import Card, PageHeader, run_in_background
 
 ALL = "Todos"
-PAGE_ROWS = 200
-STATE, WRONG, DAY, SUPPLIER, TOTAL = range(5)
-COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "RFC", "Tipo", "Serie", "Folio", "Folio fiscal", "Método", "Forma", "Estado SAT")
-WIDTHS = (110, 420, 115, 250, 115, 125, 75, 60, 110, 290, 65, 60, 100)
+WITH_POLICY = "Con póliza"
+COMPARED_LINES = 6
+"""Comparaciones contra contabilidad que se muestran abajo de la lista."""
+STATE, WRONG, DAY, SUPPLIER, TOTAL, POLICY = range(6)
+COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Tipo", "Serie", "Folio", "Folio fiscal", "Método", "Forma", "Estado SAT")
+WIDTHS = (110, 420, 115, 230, 105, 190, 125, 75, 60, 110, 290, 65, 60, 100)
 COLORS = {
-    xml_review.OK: (theme.GREEN, theme.GREEN_SOFT), xml_review.ACCEPTED: (theme.GREEN, theme.GREEN_SOFT),
-    xml_review.REVIEW: (theme.AMBER, theme.AMBER_SOFT), xml_review.FIX: (theme.RED, theme.RED_SOFT),
-    xml_review.CANCELLED: (theme.MUTED, theme.SLATE_SOFT), xml_review.UNCHECKED: (theme.MUTED, theme.SLATE_SOFT),
+    xml_review.OK: theme.GREEN, xml_review.ACCEPTED: theme.GREEN, xml_review.REVIEW: theme.AMBER, xml_review.FIX: theme.RED,
+    xml_review.CANCELLED: theme.MUTED, xml_review.UNCHECKED: theme.MUTED,
 }
 
 
@@ -67,9 +71,54 @@ def matches(row: Row, words: list[str]) -> bool:
     """¿Están todas las palabras en el folio, RFC, nombre, conceptos o en lo que está mal?"""
 
     xml = row.xml
-    text = plain(" ".join((xml.uuid, xml.issuer, xml.issuer_name, xml.receiver, xml.receiver_name, xml.series + xml.folio, row.wrong, row.note,
+    text = plain(" ".join((xml.uuid, xml.issuer, xml.issuer_name, xml.receiver, xml.receiver_name, xml.series + xml.folio, row.wrong, row.note, row.policy,
                            *(description for _, description, _ in xml.concepts))))
     return all(word in text for word in words)
+
+
+def cells(row: Row, issued: bool) -> tuple[str, ...]:
+    """Lo que se ve de un XML, en el orden de COLUMNS."""
+
+    xml = row.xml
+    rfc, name = (xml.receiver, xml.receiver_name) if issued else (xml.issuer, xml.issuer_name)
+    return (row.state, row.wrong or (f"Nota: {row.note}" if row.note else ""), xml_review.long_day(xml.issued), name or xml.path.name,
+            money(row.total), row.policy, rfc, xml_review.KINDS.get(xml.kind, xml.kind), xml.series, xml.folio, xml.uuid, xml.method, xml.form, row.sat)
+
+
+class XmlModel(QAbstractTableModel):
+    """La lista completa: solo se arman las filas que se ven, así baja sin páginas."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.rows: list[Row] = []
+        self.issued = False
+
+    def show(self, rows: list[Row], issued: bool) -> None:
+        self.beginResetModel()
+        self.rows, self.issued = rows, issued
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802 - nombre de Qt
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()) -> int:  # noqa: N802 - nombre de Qt
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):  # noqa: N802 - nombre de Qt
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return "Cliente" if section == SUPPLIER and self.issued else COLUMNS[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return cells(self.rows[index.row()], self.issued)[index.column()]
+        if role == Qt.ItemDataRole.ForegroundRole and index.column() == POLICY and self.rows[index.row()].policy == xml_review.NO_POLICY:
+            return QBrush(QColor(theme.RED))
+        if role == Qt.ItemDataRole.ForegroundRole and index.column() == STATE:
+            return QBrush(QColor(COLORS[self.rows[index.row()].state]))
+        if role == Qt.ItemDataRole.TextAlignmentRole and index.column() == TOTAL:
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        return None
 
 
 class _Progress(QObject):
@@ -120,8 +169,7 @@ class XmlFilesPage(QWidget):
         self.window = window
         self.review: Review | None = None
         self.shown: list[Row] = []
-        """Lo que pasa los filtros, de todas las páginas."""
-        self._page = 0
+        """Lo que pasa los filtros."""
         self._loaded: tuple | None = None
         self._loading: tuple | None = None
         self._stale = False
@@ -147,11 +195,11 @@ class XmlFilesPage(QWidget):
         self.received.toggled.connect(self._side_changed)
         self.year.currentIndexChanged.connect(lambda _: self._load())
         self.months.currentItemChanged.connect(lambda *_: self._filter())
-        for box in (self.state, self.kind, self.sat, self.method, self.rule):
+        for box in (self.state, self.kind, self.sat, self.method, self.rule, self.policy):
             box.currentIndexChanged.connect(lambda _: self._filter())
         self.alerts.toggled.connect(lambda _: self._filter())
-        self.table.itemSelectionChanged.connect(self._show_detail)
-        self.table.cellDoubleClicked.connect(lambda *_: self._open_file())
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self._show_detail())
+        self.table.doubleClicked.connect(lambda _: self._open_file())
         ctx.xml_validated.connect(self._new_files)
         self._show_detail()
 
@@ -174,7 +222,7 @@ class XmlFilesPage(QWidget):
         years.addStretch()
         row.addLayout(years)
         self.months = QListWidget()
-        self.months.setFixedSize(230, 112)
+        self.months.setFixedSize(150, 112)
         row.addWidget(self.months)
         texts = QVBoxLayout()
         self.summary, self.sources = QLabel(""), QLabel("")
@@ -212,42 +260,51 @@ class XmlFilesPage(QWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar folio fiscal, RFC, nombre, folio o concepto")
         self.search.setClearButtonEnabled(True)
-        self.state, self.rule, self.kind, self.sat, self.method = (QComboBox() for _ in range(5))
+        self.state, self.rule, self.policy, self.kind, self.sat, self.method = (QComboBox() for _ in range(6))
         for box, first, values in (
             (self.state, "Estatus: todos", xml_review.STATES), (self.kind, "Tipo: todos", xml_review.KINDS.values()),
             (self.sat, "SAT: todos", (xml_review.VALID, xml_review.CANCELLED, xml_review.NO_METADATA)), (self.method, "Método: todos", ("PUE", "PPD")),
+            (self.policy, "Póliza: todas", (WITH_POLICY, xml_review.NO_POLICY)),
         ):
             box.addItem(first, "")
             for value in values:
                 box.addItem(value, value)
         self.rule.addItem("Qué está mal: todo", "")
-        self.rule.setMinimumWidth(230)
+        self.rule.setMinimumWidth(150)
+        self.search.setMinimumWidth(180)
         self.alerts = QCheckBox("Solo con alertas")
         self.alerts.setChecked(True)
-        tools.addWidget(self.search, 1)
-        for widget in (self.state, self.rule, self.kind, self.sat, self.method, self.alerts):
+        # El buscador va en su propio renglón: con todos los filtros no cabía en una ventana chica.
+        finder = QHBoxLayout()
+        finder.setSpacing(8)
+        finder.addWidget(self.search, 1)
+        finder.addWidget(self.alerts)
+        card.body.addLayout(finder)
+        for widget in (self.state, self.rule, self.policy, self.kind, self.sat, self.method):
             tools.addWidget(widget)
+        tools.addStretch()
         card.body.addLayout(tools)
 
-        self.table = _table(COLUMNS, tuple(range(len(COLUMNS))))
+        self.model = XmlModel(self)
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for column, width in enumerate(WIDTHS):
             self.table.setColumnWidth(column, width)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setMinimumHeight(330)
         card.body.addWidget(self.table, 1)
 
-        pages = QHBoxLayout()
         self.count = QLabel("")
         self.count.setObjectName("muted")
-        self.before, self.after, self.where = QPushButton("‹ Anterior"), QPushButton("Siguiente ›"), QLabel("")
-        self.where.setObjectName("muted")
-        self.before.clicked.connect(lambda: self._turn(-1))
-        self.after.clicked.connect(lambda: self._turn(1))
-        pages.addWidget(self.count, 1)
-        for widget in (self.before, self.where, self.after):
-            pages.addWidget(widget)
-        card.body.addLayout(pages)
+        card.body.addWidget(self.count)
 
         self.detail = QLabel("")
         self.detail.setWordWrap(True)
@@ -373,10 +430,7 @@ class XmlFilesPage(QWidget):
         self.months.blockSignals(True)
         self.months.clear()
         for month in (ALL, *self.review.months):
-            rows = [row for row in self.review.rows if month in (ALL, row.month)]
-            alerts = sum(1 for row in rows if row.state in xml_review.ALERTS)
-            name = f"Todo {self.review.year}" if month == ALL else logic.month_label(month, long=True).capitalize()
-            item = QListWidgetItem(name + (f"  ·  {alerts:,} con alerta" if alerts else f"  ·  {len(rows):,}"))
+            item = QListWidgetItem("Todo el año" if month == ALL else logic.month_label(month, long=True).split()[0].capitalize())
             item.setData(Qt.ItemDataRole.UserRole, month)
             self.months.addItem(item)
             if month == chosen:
@@ -402,76 +456,60 @@ class XmlFilesPage(QWidget):
         month = item.data(Qt.ItemDataRole.UserRole) if item else ALL
         return [row for row in self.review.rows if month in (ALL, row.month)] if self.review else []
 
-    def _filter(self, keep_page: bool = False) -> None:
+    def _filter(self, keep_place: bool = False) -> None:
         rows = self._month_rows()
         words = plain(self.search.text()).split()
         kinds = {name: key for key, name in xml_review.KINDS.items()}
-        state, sat, method, rule, kind = (box.currentData() for box in (self.state, self.sat, self.method, self.rule, self.kind))
-        # Al elegir un estatus o una falla, ese filtro manda sobre «Solo con alertas».
-        only = self.alerts.isChecked() and not state
+        state, sat, method, rule, kind, policy = (
+            box.currentData() for box in (self.state, self.sat, self.method, self.rule, self.kind, self.policy))
+        # Al elegir un estatus o la póliza, ese filtro manda sobre «Solo con alertas».
+        only = self.alerts.isChecked() and not state and not policy
         self.shown = [
             row for row in rows
             if (not only or row.state in xml_review.ALERTS) and (not state or row.state == state) and (not sat or row.sat == sat)
             and (not method or row.xml.method == method) and (not kind or row.xml.kind == kinds[kind])
+            and (not policy or (bool(row.policy) and (row.policy == xml_review.NO_POLICY) == (policy == xml_review.NO_POLICY)))
             and (not rule or any(issue.key == rule for issue in row.issues)) and (not words or matches(row, words))
         ]
         if only:
             self.shown.sort(key=lambda row: row.state != xml_review.FIX)  # primero lo que hay que corregir
-        self._page = min(self._page, self._pages() - 1) if keep_page else 0
         if self.review:
-            checked = self.review.side == RECEIVED
-            self.summary.setText(f"<b>{xml_review.summary(rows)}</b>" if checked else f"<b>{len(rows):,} emitidos.</b> Su validación será la segunda etapa.")
+            self.summary.setText(self._summary(rows))
             notes = [*self.review.notes, *([f"{self.review.copies:,} archivos repetidos no se cuentan."] if self.review.copies else [])]
             self.sources.setText(" ".join(notes))
         else:
             self.summary.setText("")
             self.sources.setText("")
-        self._show_rows()
+        self._show_rows(keep_place)
 
-    def _pages(self) -> int:
-        return max(1, -(-len(self.shown) // PAGE_ROWS))
+    def _summary(self, rows: list[Row]) -> str:
+        """Resumen del mes elegido; las alertas, en rojo."""
 
-    def _turn(self, step: int) -> None:
-        self._page = max(0, min(self._page + step, self._pages() - 1))
-        self._show_rows()
+        if self.review.side == ISSUED:
+            return f"<b>{len(rows):,} emitidos.</b> Su validación será la segunda etapa."
+        count = Counter(row.state for row in rows)
+        fine, wrong = count[xml_review.OK] + count[xml_review.ACCEPTED], count[xml_review.REVIEW] + count[xml_review.FIX]
+        cancelled = f" · {count[xml_review.CANCELLED]:,} cancelados" if count[xml_review.CANCELLED] else ""
+        text = f"<b>{len(rows):,} XML: {fine:,} OK{cancelled}</b>"
+        if not wrong:
+            return text
+        return (f'{text}<br><b style="color: {theme.RED};">{wrong:,} con alerta: {count[xml_review.FIX]:,} por corregir '
+                f"y {count[xml_review.REVIEW]:,} por revisar</b>")
 
     # -- tabla ---------------------------------------------------------
 
-    def _visible_rows(self) -> list[Row]:
-        return self.shown[self._page * PAGE_ROWS:(self._page + 1) * PAGE_ROWS]
-
-    def _show_rows(self) -> None:
-        issued = self.review is not None and self.review.side == ISSUED
-        self.table.horizontalHeaderItem(SUPPLIER).setText("Cliente" if issued else "Proveedor")
-        rows = self._visible_rows()
-        self.table.blockSignals(True)
-        self.table.clearSelection()
-        self.table.setRowCount(len(rows))
-        for index, row in enumerate(rows):
-            xml = row.xml
-            rfc, name = (xml.receiver, xml.receiver_name) if issued else (xml.issuer, xml.issuer_name)
-            values = (row.state, row.wrong or (f"Nota: {row.note}" if row.note else ""), xml_review.long_day(xml.issued), name or xml.path.name,
-                      money(row.total), rfc, xml_review.KINDS.get(xml.kind, xml.kind), xml.series, xml.folio, xml.uuid, xml.method, xml.form, row.sat)
-            for column, value in enumerate(values):
-                item = _item(value, column == TOTAL)
-                item.setToolTip(value)
-                self.table.setItem(index, column, item)
-            color, soft = COLORS[row.state]
-            self.table.item(index, STATE).setForeground(QBrush(QColor(color)))
-            self.table.item(index, STATE).setBackground(QBrush(QColor(soft)))
-        self.table.blockSignals(False)
-        self.table.scrollToTop()
-        alerts = " con alertas" if self.alerts.isChecked() and not self.state.currentData() else ""
+    def _show_rows(self, keep_place: bool = False) -> None:
+        bar = self.table.verticalScrollBar()
+        place = bar.value() if keep_place else 0
+        self.model.show(self.shown, self.review is not None and self.review.side == ISSUED)
+        bar.setValue(place)
+        alerts = " con alertas" if self.alerts.isChecked() and not self.state.currentData() and not self.policy.currentData() else ""
         self.count.setText(f"{len(self.shown):,} comprobantes{alerts}")
-        self.where.setText(f"Página {self._page + 1} de {self._pages()}")
-        self.before.setEnabled(self._page > 0)
-        self.after.setEnabled(self._page + 1 < self._pages())
         self.export.setEnabled(bool(self.shown))
         self._show_detail()
 
     def _selected(self) -> list[Row]:
-        rows = self._visible_rows()
-        return [rows[index.row()] for index in self.table.selectionModel().selectedRows() if index.row() < len(rows)]
+        return [self.shown[index.row()] for index in self.table.selectionModel().selectedRows()]
 
     def _show_detail(self) -> None:
         rows = self._selected()
@@ -485,7 +523,11 @@ class XmlFilesPage(QWidget):
         parts = [f"<b>{issue.text}</b><br>Fundamento: {issue.rule.law}.<br>Qué pedir: {issue.rule.ask}" for issue in row.issues]
         parts += [f"<b>Aceptada:</b> {issue.text}. Nota: {row.note}" for issue in row.accepted]
         empty = {xml_review.CANCELLED: "Cancelado en el SAT.", xml_review.UNCHECKED: "Los emitidos todavía no se validan."}
-        self.detail.setText("<br><br>".join(parts) or empty.get(row.state, "Todo está bien."))
+        parts = parts or [empty.get(row.state, "Todo está bien.")]
+        if row.compared:
+            more = len(row.compared) - COMPARED_LINES
+            parts.append("<b>Contra contabilidad</b><br>" + "<br>".join(row.compared[:COMPARED_LINES]) + (f"<br>y {more} facturas más." if more > 0 else ""))
+        self.detail.setText("<br><br>".join(parts))
 
     # -- acciones ------------------------------------------------------
 
@@ -525,7 +567,7 @@ class XmlFilesPage(QWidget):
         self._say(text, theme.GREEN)
         self._fill_months()
         self._fill_rules()
-        self._filter(keep_page=True)
+        self._filter(keep_place=True)
 
     def _open_file(self) -> None:
         rows = self._selected()

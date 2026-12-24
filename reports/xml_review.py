@@ -41,7 +41,7 @@ from pathlib import Path
 import requests
 from openpyxl import Workbook
 
-from reports import diot, duplicates, efos_69b, xml_rules
+from reports import bank_book, diot, duplicates, efos_69b, xml_rules
 from reports.diot import MONEY, ZERO
 from reports.missing_xml import saved_metadata
 from reports.xml_rules import FIX, REVIEW, Issue, Xml
@@ -53,6 +53,8 @@ RECEIVED, ISSUED = "Recibidos", "Emitidos"
 UNSORTED = "Sin clasificar"
 KINDS = {"I": "Ingreso", "E": "Egreso", "P": "Pago", "N": "Nómina", "T": "Traslado"}
 VALID, NO_METADATA = "Vigente", "Sin metadata"
+NO_POLICY = "Sin póliza"
+MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 WEEKDAYS = ("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
 LIST_DAYS = 7
 """Cada cuántos días se vuelve a bajar la lista 69-B."""
@@ -64,6 +66,8 @@ CACHE_VERSION = zlib.crc32(repr([READING, *(
     for kind in (Xml, xml_rules.PaymentLine, diot.Cfdi, diot.Payment, diot.PaidRow, duplicates.Transfer))]).encode()) & 0x7FFFFFFF
 """Cambia sola si cambian los datos que se guardan."""
 _TURN = threading.Lock()
+READERS = 8
+START_SECONDS = 60
 
 
 def long_day(value: date | None) -> str:
@@ -80,6 +84,10 @@ class Row:
     """Lo que sigue pendiente."""
     accepted: list[Issue] = field(default_factory=list)
     note: str = ""
+    compared: list[str] = field(default_factory=list)
+    """Lo que dice el complemento y lo que registró contabilidad."""
+    policy: str = ""
+    """Pólizas de registro y de pago, «Sin póliza», o vacío si no la necesita o no se sabe."""
     sat: str = VALID
     is_new: bool = False
 
@@ -208,6 +216,21 @@ def years_since(folder: Path, since: float) -> list[int]:
     return sorted({int(month[:4]) for month, entry in _files(Path(folder), years) if entry.stat().st_ctime >= since})
 
 
+def _pool(count: int) -> ThreadPoolExecutor:
+    """Hilos para leer; ninguno empieza hasta que todos prepararon la hoja del sello."""
+
+    workers = max(1, min(READERS, count))
+    ready = threading.Barrier(workers)
+
+    def start() -> None:
+        try:
+            xml_rules.prepare_seal()
+        finally:
+            ready.wait(START_SECONDS)
+
+    return ThreadPoolExecutor(workers, initializer=start)
+
+
 def read_folder(
     folder: Path, rfc: str, years: set[int], cache: Cache, issued: bool = False, progress: Callable[[str], None] = lambda _: None,
 ) -> list[tuple[str, Xml, float]]:
@@ -221,7 +244,7 @@ def read_folder(
     pending = [path for path in stamps if path not in contents]
     if pending:
         fresh = []
-        with ThreadPoolExecutor(8) as pool:
+        with _pool(len(pending)) as pool:
             for number, (path, xml) in enumerate(zip(pending, pool.map(lambda path: xml_rules.read(Path(path), rfc, issued), pending)), 1):
                 contents[path] = xml
                 fresh.append((path, stamps[path], pickle.dumps(xml, pickle.HIGHEST_PROTOCOL)))
@@ -308,12 +331,15 @@ def sat_lists(folder: Path, today: date) -> tuple[list[efos_69b.SatList], list[s
     return lists, [*notes, *(f"Lista 69-B del SAT al {item.updated}." for item in lists if item.article == "69-B" and item.updated)]
 
 
-def _book(cache: Cache, files: list[Path], notes: list[str]) -> tuple[dict[str, diot.PaidRow], list[duplicates.Transfer] | None]:
+def _book(cache: Cache, files: list[Path], notes: list[str]) -> tuple[dict[str, diot.PaidRow], list[duplicates.Transfer] | None, dict]:
     control: dict[str, diot.PaidRow] = {}
+    payments: dict[str, list] = {}
     bank: list[duplicates.Transfer] | None = None
     for path in dict.fromkeys(Path(item) for item in files):
         try:
             rows, moves = cache.file("bancos", path, lambda book: (diot.read_payment_control(book), duplicates.read_bank(book)))
+            for folio, options in cache.file("pagos", path, bank_book.read_payments).items():
+                payments.setdefault(folio, []).extend(options)
         except (OSError, ValueError, KeyError) as error:
             notes.append(f"No se pudo leer {path.name}: {error}")
             continue
@@ -323,7 +349,34 @@ def _book(cache: Cache, files: list[Path], notes: list[str]) -> tuple[dict[str, 
         notes.append(f"Pagos de {path.name}, guardado el {datetime.fromtimestamp(path.stat().st_mtime):%d/%m/%Y %H:%M}.")
     if not files:
         notes.append("Sin Excel de Bancos: no se revisan las reglas que necesitan la fecha de pago.")
-    return control, bank
+    return control, bank, payments
+
+
+def _with_month(policy: str, day: date | None) -> str:
+    """La numeración de las pólizas empieza otra vez cada mes: sin el mes no se encuentra."""
+
+    return f"{policy} ({MONTHS[day.month - 1]})" if day else policy
+
+
+def policies(xml: Xml, control: dict[str, diot.PaidRow], cancelled: bool) -> str:
+    """
+    Póliza de un recibido según el control de pagos. La del complemento es la
+    del pago de sus facturas. Una cancelada no la necesita.
+    """
+
+    if not control or xml.kind not in ("I", "E", "P") or xml.problem:
+        return ""
+    if xml.kind == "P":
+        rows = [control[document] for payment in xml.payments for document, _ in payment.documents if document in control]
+        if not rows:
+            return ""  # sus facturas son de otro año
+        found = list(dict.fromkeys("pago " + _with_month(row.payment_policy, row.paid) for row in rows if row.payment_policy))
+    else:
+        row = control.get(xml.uuid)
+        found = [_with_month(row.policy, row.booked)] if row and row.policy else []
+        if row and row.payment_policy:
+            found.append("pago " + _with_month(row.payment_policy, row.paid))
+    return " · ".join(found) or ("" if cancelled else NO_POLICY)
 
 
 def load(
@@ -346,17 +399,20 @@ def load(
         used, metadata = saved_metadata(base / f"{side}Metadata" / rfc)
         if not used:
             result.notes.append("Sin metadata: no se sabe qué facturas están canceladas.")
-        control, bank = _book(cache, [Path(item) for item in bank_files], result.notes) if received else ({}, None)
+        control, bank, payments = _book(cache, [Path(item) for item in bank_files], result.notes) if received else ({}, None, {})
 
     cancelled = {uuid: diot._date(str(row.get("FechaCancelacion") or "")) for uuid, row in metadata.items() if str(row.get("Estatus", "")).strip() == "0"}
     cancelled |= {xml.uuid: cancelled.get(xml.uuid) for _, xml, _ in files if xml.cancelled_notice}
     issues: dict[str, list[Issue]] = {}
+    compared: dict[str, list[str]] = {}
     if received:
         lists = []
         if lists_folder is not None:
             lists, notes = sat_lists(lists_folder, today)
             result.notes += notes
-        issues = xml_rules.check([xml for _, xml, _ in files], xml_rules.Context(rfc, today, cancelled, control, bank, lists))
+        context = xml_rules.Context(rfc, today, cancelled, control, bank, lists, payments)
+        issues = xml_rules.check([xml for _, xml, _ in files], context)
+        compared = context.compared
 
     # Un folio repetido se muestra una vez; el XML legible va antes que el aviso.
     seen: set[str] = set()
@@ -370,6 +426,9 @@ def load(
         if row.sat == CANCELLED:
             row.state = CANCELLED
         row.issues = list(issues.get(xml.uuid, ()))
+        row.compared = compared.get(xml.uuid, [])
+        if received:
+            row.policy = policies(xml, control, row.sat == CANCELLED)
         if xml.problem and row.sat != CANCELLED:
             row.issues = [Issue("unreadable", f"No es un CFDI: {xml.problem[0].lower()}{xml.problem[1:].rstrip('.')}")]
         elif received and not xml.uuid:  # sin folio fiscal no se puede comparar con nada más
@@ -425,9 +484,9 @@ def warning(rows: list[Row]) -> str:
 # Excel
 # ----------------------------------------------------------------------
 
-COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "RFC", "Serie", "Folio", "Folio fiscal", "Tipo", "Método", "Forma de pago",
+COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "Póliza", "RFC", "Serie", "Folio", "Folio fiscal", "Tipo", "Método", "Forma de pago",
            "Estado SAT", "Fundamento", "Qué pedir", "Nota")
-WIDTHS = (15, 70, 12, 40, 16, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
+WIDTHS = (15, 70, 12, 40, 16, 30, 16, 10, 16, 39, 10, 9, 10, 13, 44, 70, 50)
 
 
 def write_excel(rows: list[Row], title: str, output: Path | str, notes: list[str] = ()) -> Path:
@@ -474,7 +533,7 @@ def _sheet(book: Workbook, name: str, rows: list[Row]) -> None:
     diot._header(page, list(COLUMNS), dict(enumerate(WIDTHS, start=1)))
     for number, row in enumerate(rows, start=2):
         xml = row.xml
-        page.append([row.state, row.wrong, xml.issued, xml.issuer_name, row.total, xml.issuer, xml.series, xml.folio, xml.uuid, KINDS.get(xml.kind, xml.kind),
+        page.append([row.state, row.wrong, xml.issued, xml.issuer_name, row.total, row.policy, xml.issuer, xml.series, xml.folio, xml.uuid, KINDS.get(xml.kind, xml.kind),
                      xml.method, xml.form, row.sat, "; ".join(dict.fromkeys(issue.rule.law for issue in row.issues)),
                      " ".join(dict.fromkeys(issue.rule.ask for issue in row.issues)), row.note])
         page.cell(number, 3).number_format, page.cell(number, 5).number_format = "dd/mm/yyyy", MONEY

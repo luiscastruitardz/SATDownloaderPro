@@ -33,6 +33,7 @@ Descripción:
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -446,6 +447,11 @@ class PaidRow:
     complement: Decimal
     status: str
     paid_amount: Decimal = ZERO
+    booked: date | None = None
+    """Fecha en que contabilidad registró la factura."""
+    policy: str = ""
+    """Póliza del registro."""
+    payment_policy: str = ""
 
 
 PAYMENT_COLUMNS = ("UUID", "Fecha Pago", "Fecha CP")
@@ -457,6 +463,13 @@ def _cell_date(value) -> date | None:
     if isinstance(value, date):
         return value
     return _date(str(value)) if value not in (None, "") else None
+
+
+def _policy(value) -> str:
+    """«C 774»; vacío si el control dice «SIN R», «SIN P» o nada."""
+
+    text = " ".join(str(value or "").upper().split())
+    return text if re.fullmatch(r"[A-Z]{1,2} ?\d+", text) else ""
 
 
 def read_payment_control(path: Path) -> dict[str, PaidRow] | None:
@@ -504,6 +517,9 @@ def read_payment_control(path: Path) -> dict[str, PaidRow] | None:
                     complement=_dec(get(row, "Importe CP")),
                     status=str(get(row, "Estatus SAT") or "").strip().upper(),
                     paid_amount=_dec(get(row, "Pagado")),
+                    booked=_cell_date(get(row, "Fecha Reg")),
+                    policy=_policy(get(row, "Poliza Reg")),
+                    payment_policy=_policy(get(row, "Poliza Pago")),
                 )
             if found and not any(row.paid or row.complement_date for row in found.values()):
                 raise ValueError(

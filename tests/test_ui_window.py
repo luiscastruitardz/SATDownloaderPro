@@ -322,41 +322,49 @@ class WindowTests(unittest.TestCase):
 
         page = self._xml_page()
         self.assertEqual(COLUMNS[:5], ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total"))
-        self.assertEqual(page.table.rowCount(), 3)  # abre con lo que tiene alertas
-        states = [page.table.item(row, 0).text() for row in range(3)]
+        self.assertEqual(page.model.rowCount(), 3)  # abre con lo que tiene alertas
+        states = [page.model.index(row, 0).data() for row in range(3)]
         self.assertEqual(sorted(states), ["Corregir", "Revisar", "Revisar"])
         page.alerts.setChecked(False)
-        self.assertEqual(page.table.rowCount(), 4)
+        self.assertEqual(page.model.rowCount(), 4)
         page.search.setText("777")  # no es un dato que se busque
         page._filter()
-        self.assertEqual(page.table.rowCount(), 0)
+        self.assertEqual(page.model.rowCount(), 0)
         page.search.setText("proveedor bbb")
         page._filter()
-        self.assertEqual((page.table.item(0, 0).text(), page.table.item(0, 2).text()), ("OK", "jue 05/11/2026"))
+        self.assertEqual((page.model.index(0, 0).data(), page.model.index(0, 2).data()), ("OK", "jue 05/11/2026"))
         page.search.clear()
+        page.review.rows[0].policy, page.review.rows[1].policy = "Sin póliza", "C 7 (nov)"
+        page.alerts.setChecked(True)
+        page.policy.setCurrentIndex(page.policy.findData("Sin póliza"))  # manda sobre «Solo con alertas»
+        self.assertEqual(page.shown, page.review.rows[:1])
+        page.policy.setCurrentIndex(page.policy.findData("Con póliza"))
+        self.assertEqual(page.shown, page.review.rows[1:2])
+        page.policy.setCurrentIndex(0)
+        page.alerts.setChecked(False)
         page.rule.setCurrentIndex(page.rule.findData("pue_99"))
-        self.assertEqual(page.table.rowCount(), 1)
+        self.assertEqual(page.model.rowCount(), 1)
         page.table.selectRow(0)
         self.assertIn("Fundamento: Miscelánea 2026", page.detail.text())
         row, = page._selected()
         page.rule.setCurrentIndex(0)
         page.save_accepted([row], "Venden refacciones", supplier=True)
         self.assertEqual({item.state for item in page.review.rows}, {"OK", "OK (aceptada)"})
-        page.table.selectRow([item.xml.uuid for item in page._visible_rows()].index(row.xml.uuid))
+        page.table.selectRow([item.xml.uuid for item in page.shown].index(row.xml.uuid))
         page._undo()
         self.assertEqual(sum(item.state == "Revisar" for item in page.review.rows), 2)
 
-    def test_xml_page_turns_pages_and_shows_issued(self):
-        from ui.pages import xml_files
+    def test_xml_page_summary_and_issued(self):
+        from PySide6.QtCore import Qt
 
-        with mock.patch.object(xml_files, "PAGE_ROWS", 2):
-            page = self._xml_page()
-            self.assertEqual((page.table.rowCount(), page.where.text()), (2, "Página 1 de 2"))
-            page._turn(1)
-            self.assertEqual((page.table.rowCount(), page.after.isEnabled()), (1, False))
+        page = self._xml_page()
+        self.assertEqual([page.months.item(row).text() for row in range(page.months.count())], ["Todo el año", "Noviembre"])
+        self.assertIn("4 XML: 1 OK", page.summary.text())
+        self.assertIn("3 con alerta: 1 por corregir y 2 por revisar", page.summary.text())
+        self.assertIsNone(page.model.index(0, 0).data(Qt.ItemDataRole.BackgroundRole))
         page.issued.setChecked(True)
         self._wait(lambda: page.review is not None and page.review.side == "Emitidos")
-        self.assertEqual((page.table.rowCount(), page.alerts.isChecked()), (0, False))
+        self.assertEqual((page.model.rowCount(), page.alerts.isChecked()), (0, False))
         self.assertIn("segunda etapa", page.summary.text())
 
     def test_new_files_are_validated_and_announced(self):
