@@ -473,7 +473,7 @@ class DashboardPage(QWidget):
             parts = [f"Próxima: {logic.next_download(status.next_run, now)}"] if status.next_run else []
             if status.last_ok is False:
                 parts.append("la última terminó con error")
-            self.kpi_auto.set(settings.hour, " · ".join(parts) or "Todos los días")
+            self.kpi_auto.set(settings.hour, " · ".join(parts) or "De lunes a sábado")
 
         run_in_background(
             scheduled_task.status,
