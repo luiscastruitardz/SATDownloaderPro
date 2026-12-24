@@ -9,7 +9,8 @@ Descripción:
     Datos para la cédula de impuestos que no salen de los XML:
 
     - Visor de nóminas del SAT (DetalleMensual.RFC..AAAA.xlsx).
-    - Auxiliares de Microsip («Mayores y auxiliares»). Las cuentas se
+    - Auxiliares de Microsip («Mayores y auxiliares»), sueltos o en las hojas
+      «IVA Acre», «IVA Tras» y «Ret» del Excel de Bancos. Las cuentas se
       reconocen por su nombre, no por su número, para que sirva en
       cualquier empresa.
 
@@ -22,7 +23,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -61,12 +62,15 @@ def _day(value) -> date | None:
     return None
 
 
-def _sheets(path: Path | str) -> list[tuple[str, list[list]]]:
+def _sheets(path: Path | str, preferred: tuple[str, ...] = ()) -> list[tuple[str, list[list]]]:
+    """Todas las hojas, o solo las preferidas si el libro tiene alguna."""
+
     from python_calamine import CalamineError, CalamineWorkbook
 
     try:
         book = CalamineWorkbook.from_path(str(path))
-        return [(name, book.get_sheet_by_name(name).to_python()) for name in book.sheet_names]
+        names = [name for name in book.sheet_names if plain(name) in preferred] or book.sheet_names
+        return [(name, book.get_sheet_by_name(name).to_python()) for name in names]
     except CalamineError as error:
         raise ValueError(f"No se pudo leer {Path(path).name}: {error}") from error
 
@@ -142,6 +146,9 @@ def read_payroll_view(path: Path | str, rfc: str, month: str) -> PayrollView | N
 # ----------------------------------------------------------------------
 
 ACCOUNT = re.compile(r"\d{3}(\.\d+)+")
+BANK_SHEETS = ("iva acre", "iva tras", "ret")
+"""Hojas de auxiliares del Excel de Bancos."""
+CLOSING = re.compile(r"cancel|provision|cierre")
 
 VAT_CHARGED, VAT_CREDIT, VAT_WITHHELD = "iva_cobrado", "iva_acreditable", "iva_retenido"
 ISR_FEES, ISR_RESICO, ISR_WAGES, WAGES = "isr_honorarios", "isr_resico", "isr_sueldos", "sueldos"
@@ -181,21 +188,103 @@ class Movement:
     text: str
     debit: Decimal
     credit: Decimal
+    reference: str = ""
+    """Folio de la factura, si el auxiliar lo trae en su columna."""
 
 
 @dataclass(slots=True)
 class Ledger:
-    """Saldos del mes por impuesto: abonos en pasivos, cargos en el IVA acreditable y sueldos netos."""
+    """Movimientos del mes por impuesto, sin las pólizas de cierre ni los pagos al SAT."""
 
     totals: dict[str, Decimal]
     movements: dict[str, list[Movement]]
+    closings: dict[str, Decimal] = field(default_factory=dict)
+    """IVA que canceló la póliza de cierre: lo que contabilidad tomó para declarar."""
 
 
-def read_movements(path: Path | str) -> list[Movement]:
+def effect(kind: str, item: Movement) -> Decimal:
+    """Lo que un movimiento suma al impuesto del mes; cero si es el cierre o el pago al SAT."""
+
+    if kind == WAGES:
+        return item.debit - item.credit
+    if kind == VAT_CREDIT:
+        return ZERO if closing(kind, item) else item.debit - item.credit
+    if kind == VAT_CHARGED:
+        return ZERO if closing(kind, item) else item.credit - item.debit
+    return item.credit
+
+
+def closing(kind: str, item: Movement) -> Decimal:
+    """Importe que la póliza de cierre del mes canceló de la cuenta de IVA."""
+
+    amount_ = {VAT_CREDIT: item.credit, VAT_CHARGED: item.debit}.get(kind, ZERO)
+    return amount_ if amount_ and item.policy.upper().startswith("D") and CLOSING.search(plain(item.text)) else ZERO
+
+
+def has_bank_ledger(path: Path | str) -> bool:
+    """Si el Excel trae las hojas de auxiliares del archivo de Bancos."""
+
+    from python_calamine import CalamineError, CalamineWorkbook
+
+    try:
+        return any(plain(name) in BANK_SHEETS for name in CalamineWorkbook.from_path(str(path)).sheet_names)
+    except (CalamineError, OSError):
+        return False
+
+
+def _flat_movements(rows: list[list], header: int) -> list[Movement]:
+    """Hoja de Bancos: cada renglón trae su fecha, su cuenta y su factura."""
+
+    labels = [plain(cell) for cell in rows[header]]
+    column = {name: labels.index(name) for name in labels if name}
+    needed = ("fecha", "cuenta", "nombre", "poliza", "descripcion", "debe", "haber")
+    missing = [name for name in needed if name not in column]
+    if missing:
+        raise ValueError(f"al auxiliar le faltan las columnas {', '.join(missing)}.")
+
+    def text(row: list, name: str) -> str:
+        value = row[column[name]] if name in column and column[name] < len(row) else ""
+        return str(int(value) if isinstance(value, float) and value.is_integer() else value).strip()
+
+    found = []
+    for row in rows[header + 1:]:
+        day = _day(row[column["fecha"]]) if row else None
+        if day is None:
+            continue
+        reference = text(row, "folio factura")
+        if not reference or reference.upper() == "REVISAR":
+            reference = text(row, "referencia")
+        found.append(Movement(text(row, "cuenta"), text(row, "nombre"), day, text(row, "poliza"), text(row, "descripcion"),
+                              amount(row[column["debe"]]) or ZERO, amount(row[column["haber"]]) or ZERO, reference))
+    return found
+
+
+def _check_owner(path: Path, rows: list[list], company: str) -> None:
+    """El auxiliar empieza con el nombre de la empresa: que no se mezclen dos."""
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z]{4,}", plain(text)))
+
+    owner = str(rows[0][0]).strip() if rows and rows[0] else ""
+    if company and words(owner) and not words(owner) & words(company):
+        raise ValueError(f"{path.name} es de {owner}, no de {company}.")
+
+
+def read_movements(path: Path | str, company: str = "") -> list[Movement]:
     path = Path(path)
     found: list[Movement] = []
     recognized = False
-    for _, rows in _sheets(path):
+    for sheet, rows in _sheets(path, BANK_SHEETS):
+        header = next((index for index, row in enumerate(rows[:15])
+                       if {"fecha", "cuenta", "debe", "haber"} <= {plain(cell) for cell in row}), None)
+        if header is not None:
+            _check_owner(path, rows, company)
+            try:
+                found += _flat_movements(rows, header)
+            except ValueError as error:
+                raise ValueError(f"{path.name}, hoja «{sheet}»: {error}") from error
+            recognized = True
+            continue
         columns = None
         account = name = ""
         for row in rows:
@@ -222,13 +311,13 @@ def read_movements(path: Path | str) -> list[Movement]:
     return found
 
 
-def read_ledger(paths: list[Path | str], month: str) -> Ledger:
+def read_ledger(paths: list[Path | str], month: str, company: str = "") -> Ledger:
     """Junta los auxiliares. Una cuenta que viene en dos archivos se toma una sola vez."""
 
     accounts: dict[str, list[Movement]] = {}
     available: set[str] = set()
     for path in paths:
-        movements = read_movements(path)
+        movements = read_movements(path, company)
         in_month = [item for item in movements if f"{item.day:%Y-%m}" == month]
         by_account: dict[str, list[Movement]] = {}
         for item in in_month:
@@ -241,11 +330,14 @@ def read_ledger(paths: list[Path | str], month: str) -> Ledger:
             available |= {kind for item in movements if (kind := account_kind(item.account, item.name))}
     totals = {kind: ZERO for kind in available}
     detail: dict[str, list[Movement]] = {}
+    closings: dict[str, Decimal] = {}
     for account, items in accounts.items():
         kind = account_kind(account, items[0].name)
         if kind is None:
             continue
         detail.setdefault(kind, []).extend(items)
         for item in items:
-            totals[kind] += (item.debit - item.credit if kind == WAGES else item.debit if kind == VAT_CREDIT else item.credit)
-    return Ledger(totals, detail)
+            totals[kind] += effect(kind, item)
+            if closed := closing(kind, item):
+                closings[kind] = closings.get(kind, ZERO) + closed
+    return Ledger(totals, detail, closings)

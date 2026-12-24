@@ -22,7 +22,7 @@ Descripción:
 from __future__ import annotations
 
 import os
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reports import diot, diot_visor
+from reports import bank_book, diot, diot_visor
 from ui import theme
 from ui.widgets import Card, PageHeader, run_in_background
 
@@ -77,6 +77,24 @@ FOLLOW_COLUMNS = ("Estado", "Proveedor", "Folio factura", "Declarada en", "Antec
 def diot_folder(rfc: str) -> Path:
     documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
     return Path(documents or Path.home()) / "SATDownloaderPro" / "DIOT" / rfc
+
+
+def bank_file(ctx, month: str) -> str:
+    """El Excel de Bancos de la empresa para ese mes, o vacío si no está en su carpeta."""
+
+    documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    company = next((item.name for item in ctx.companies() if item.rfc == ctx.rfc), "")
+    found = bank_book.find(Path(documents or Path.home()) / "EMPRESAS", company, int(month[:4]))
+    return str(found) if found else ""
+
+
+def bank_text(path: str) -> str:
+    """Nombre del Excel de Bancos y cuándo se guardó, para saber si ya trae lo último."""
+
+    if not path:
+        return "No se encontró el Excel de Bancos en la carpeta de la empresa: se usan solo los XML."
+    saved = datetime.fromtimestamp(Path(path).stat().st_mtime)
+    return f"Pagos y auxiliares de {Path(path).name}, guardado el {saved:%d/%m/%Y %H:%M}."
 
 
 def month_options(today: date, count: int = 24) -> list[str]:
@@ -326,27 +344,21 @@ class DiotPage(QWidget):
         for key in month_options(today):
             self.month.addItem(diot.month_label(key).capitalize(), key)
         self.month.setCurrentIndex(1)  # el mes anterior es el que se presenta
-        self.pick = QPushButton("Control de pagos…")
-        self.pick.setToolTip(
-            "Excel con una hoja que tenga las columnas UUID, Fecha Pago y Fecha CP (por ejemplo «CFDI "
-            "Microsip» del Excel de Bancos), o la cédula de impuestos con hojas «MM Recibidas»."
-        )
-        self.clear = QPushButton("Quitar")
         self.file = QLabel("")
         self.file.setObjectName("muted")
         self.file.setWordWrap(True)
+        self.check_vat = QPushButton("Validar IVA")
+        self.check_vat.setToolTip("IVA trasladado, acreditable y retenciones: lo declarado contra contabilidad, XML y DIOT.")
         self.load = QPushButton("Cargar facturas")
         self.load.setObjectName("primary")
         row.addWidget(self.month)
-        row.addWidget(self.pick)
-        row.addWidget(self.clear)
         row.addWidget(self.file, 1)
+        row.addWidget(self.check_vat)
         row.addWidget(self.load)
         card.body.addLayout(row)
         self._month_index = self.month.currentIndex()
         self.month.currentIndexChanged.connect(self._month_changed)
-        self.pick.clicked.connect(self._pick_file)
-        self.clear.clicked.connect(lambda: self._may_discard() and self._set_file(""))
+        self.check_vat.clicked.connect(self._check_vat)
         self.load.clicked.connect(self._load)
         return card
 
@@ -449,34 +461,13 @@ class DiotPage(QWidget):
     def _month_key(self) -> str:
         return self.month.currentData()
 
-    def _config_key(self) -> str:
-        return f"diot_control_pagos_{self.ctx.rfc}"
-
     def _file_path(self) -> str:
-        return str(self.ctx.workspace.read_config().get(self._config_key(), "") or "") if self.ctx.rfc else ""
-
-    def _set_file(self, path: str) -> None:
-        config = self.ctx.workspace.read_config()
-        if path:
-            config[self._config_key()] = path
-        else:
-            config.pop(self._config_key(), None)
-        self.ctx.workspace.write_config(config)
-        self._show_file()
-        self._forget()
+        return bank_file(self.ctx, self._month_key()) if self.ctx.rfc else ""
 
     def _show_file(self) -> None:
         path = self._file_path()
-        self.clear.setVisible(bool(path))
-        self.file.setText(f"Pagos de: {Path(path).name}" if path else "Sin control de pagos: se usan solo los XML.")
+        self.file.setText(bank_text(path) if self.ctx.rfc else "")
         self.file.setToolTip(path)
-
-    def _pick_file(self) -> None:
-        current = self._file_path()
-        start = str(Path(current).parent) if current else str(Path.home() / "Documents")
-        name, _ = QFileDialog.getOpenFileName(self, "Control de pagos o cédula de impuestos", start, "Excel (*.xlsx *.xlsm)")
-        if name and self._may_discard():
-            self._set_file(name)
 
     def _may_discard(self) -> bool:
         if not self._dirty:
@@ -493,6 +484,7 @@ class DiotPage(QWidget):
             self.month.setCurrentIndex(self._month_index)
             return
         self._month_index = index
+        self._show_file()
         self._say("", theme.MUTED)
         self._forget()
 
@@ -511,7 +503,7 @@ class DiotPage(QWidget):
         if not rfc or self._loading or not self._may_discard():
             return
         if payments_file and not Path(payments_file).exists():
-            self._say(f"No se encontró el control de pagos: {payments_file}", theme.RED)
+            self._say(f"No se encontró el Excel de Bancos: {payments_file}", theme.RED)
             return
         token = self._loading = f"{rfc} {month}"
         self.load.setEnabled(False)
@@ -759,6 +751,18 @@ class DiotPage(QWidget):
             self._say(f"No se pudo leer el visor: {message}", theme.RED)
 
         run_in_background(work, done, failed)
+
+    def _check_vat(self) -> None:
+        """Validación de IVA del mes elegido; usa las facturas ya cargadas si son de ese mes."""
+
+        if not self.ctx.rfc or self._loading:
+            return
+        if self._dirty:
+            self._say("Hay cambios sin aplicar: presione Aplicar y después Validar IVA.", theme.AMBER)
+            return
+        from ui.pages.vat_check import VatCheckDialog  # usa este módulo
+
+        VatCheckDialog(self.ctx, self._month_key(), self.sheet, self.window).exec()
 
     def _ask_visor(self, tried: str, problem: str) -> None:
         if tried:

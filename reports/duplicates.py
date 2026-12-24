@@ -23,6 +23,7 @@ Descripción:
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -48,6 +49,8 @@ MIN_REPEATED = 3
 MIN_SHARE = Decimal("0.5")
 """Si los importes son pesos cerrados, qué parte de las facturas de un proveedor debe repetirse."""
 TOLERANCE = Decimal("0.20")
+HEADER_ROWS = 50
+"""Renglones en que se busca el encabezado de la hoja del banco."""
 BANK_DAYS = 5
 """Días de margen para buscar en el banco el pago al proveedor del complemento."""
 
@@ -148,8 +151,10 @@ def read_bank(path: Path | str) -> list[Transfer] | None:
     found: list[Transfer] | None = None
     for _, rows in _sheets(path):
         header: dict[str, int] = {}
-        for row in rows:
+        for index, row in enumerate(rows):
             if not header:
+                if index >= HEADER_ROWS:
+                    break
                 cells = [plain(value) for value in row]
                 if {"fecha", "descripcion", "cargo"} <= set(cells):
                     header = {name: cells.index(name) for name in ("fecha", "descripcion", "cargo")}
@@ -352,7 +357,8 @@ def _sums(invoices: list[Cfdi], control: dict[str, PaidRow], complements: dict[s
             if len(items) > 1:
                 groups.setdefault(frozenset(item.uuid for item in items), (items, day, f"{name} el {day:%d/%m/%Y}"))
     sums = [(sum((item.total for item in items), ZERO), *rest) for items, *rest in ((g[0], *g) for g in groups.values())]
-    sums = [item for item in sums if item[0] >= MIN_SUM]
+    sums = sorted((item for item in sums if item[0] >= MIN_SUM), key=lambda item: item[0])
+    totals = [item[0] for item in sums]
 
     found = []
     for invoice in invoices:
@@ -360,9 +366,9 @@ def _sums(invoices: list[Cfdi], control: dict[str, PaidRow], complements: dict[s
             continue
         paid = complements.get(invoice.uuid) or (control[invoice.uuid].paid if invoice.uuid in control else None)
         close = [
-            (abs((day - (paid or invoice.issued)).days), items[0].issuer, total, items, text) for total, items, day, text in sums
-            if items[0].issuer != invoice.issuer and abs(total - invoice.total) <= TOLERANCE
-            and all(_near(invoice, item) for item in items)
+            (abs((day - (paid or invoice.issued)).days), items[0].issuer, total, items, text) for total, items, day, text in
+            sums[bisect_left(totals, invoice.total - TOLERANCE):bisect_right(totals, invoice.total + TOLERANCE)]
+            if items[0].issuer != invoice.issuer and all(_near(invoice, item) for item in items)
         ]
         if close:
             _, _, total, items, text = min(close, key=lambda item: item[:2])

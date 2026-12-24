@@ -35,10 +35,11 @@ from PySide6.QtWidgets import (
 )
 
 from reports import issued_payments_excel, payments_excel, withholdings_excel
-from reports import duplicates, efos_69b, missing_xml, payroll_excel
+from reports import duplicates, efos_69b, missing_xml, payroll_excel, resico
 from reports.metadata_excel import merge_metadata, metadata_to_excel
 from ui import logic, theme
 from ui.date_field import DateField
+from ui.pages.diot import bank_file
 from ui.widgets import Card, PageHeader, run_in_background
 
 
@@ -247,6 +248,17 @@ class ReportsPage(QWidget):
         self.withholdings.body.addLayout(self.summary_box)
         layout.addWidget(self.withholdings)
 
+        # Retención a personas físicas RESICO
+        self.resico = ReportCard(
+            "Retención de ISR 1.25% a proveedores RESICO",
+            "Facturas de personas físicas del Régimen Simplificado de Confianza, emitidas o pagadas en el "
+            "periodo: cuáles no traen la retención del 1.25% sobre el importe sin IVA, cuáles retienen otro "
+            "importe y cuáles salieron con otro régimen.",
+            "Revisar y generar Excel",
+        )
+        self.resico.run.clicked.connect(self._resico)
+        layout.addWidget(self.resico)
+
         # Nóminas
         self.payroll = ReportCard(
             "Nóminas",
@@ -279,7 +291,7 @@ class ReportsPage(QWidget):
             "Posibles facturas duplicadas entre proveedores",
             "Busca proveedores distintos con facturas vigentes por los mismos importes, facturas que son la "
             "suma de varias de otro proveedor y complementos cuyo pago salió del banco a alguien más. Son "
-            "coincidencias para revisar antes de acreditar el IVA. Usa el control de pagos elegido en «DIOT».",
+            "coincidencias para revisar antes de acreditar el IVA. Usa el Excel de Bancos de la empresa.",
             "Revisar y generar Excel",
         )
         self.duplicates.run.clicked.connect(self._duplicates)
@@ -324,6 +336,7 @@ class ReportsPage(QWidget):
         enabled = bool(self.ctx.rfc) and self.ctx.folder_problem == ""
         self.payments.run.setEnabled(enabled)
         self.withholdings.run.setEnabled(enabled)
+        self.resico.run.setEnabled(enabled)
         self.metadata.run.setEnabled(enabled)
         self.payroll.run.setEnabled(enabled)
         self.missing.run.setEnabled(enabled)
@@ -448,10 +461,7 @@ class ReportsPage(QWidget):
     def _duplicates(self) -> None:
         start, end = self.duplicates.period.period()
         rfc, base = self.ctx.rfc, self.ctx.workspace.cfdi_folder
-        payments_file = str(self.ctx.workspace.read_config().get(f"diot_control_pagos_{rfc}", "") or "")
-        if payments_file and not Path(payments_file).exists():
-            self.duplicates.finished(f"No se encontró el control de pagos de la DIOT: {payments_file}", error=True)
-            return
+        payments_file = bank_file(self.ctx, f"{end:%Y-%m}")
         output = reports_folder() / f"Posibles duplicadas {rfc} {_period_name(start, end)}.xlsx"
         self.duplicates.working("Comparando facturas, complementos y pagos…")
         self._clear(self.duplicates_box)
@@ -477,6 +487,25 @@ class ReportsPage(QWidget):
             self.duplicates.finished(text, output, error=bool(groups))
 
         run_in_background(job, done, lambda message: self.duplicates.finished(self._error(message), error=True))
+
+    def _resico(self) -> None:
+        start, end = self.resico.period.period()
+        rfc, base = self.ctx.rfc, self.ctx.workspace.cfdi_folder
+        payments_file = bank_file(self.ctx, f"{end:%Y-%m}")
+        output = reports_folder() / f"Retención RESICO {rfc} {_period_name(start, end)}.xlsx"
+        self.resico.working("Revisando las facturas de proveedores RESICO…")
+
+        def job():
+            result = resico.check(base, rfc, start, end, payments_file or None)
+            resico.write_excel(result, start, end, output)
+            return result
+
+        def done(result) -> None:
+            text = " ".join(resico.summary(result.rows)) or "Todas traen la retención del 1.25%."
+            text = f"{len(result.rows):,} factura(s) de personas físicas RESICO. {text}"
+            self.resico.finished(" ".join([text, *result.notes]), output, error=bool(result.wrong))
+
+        run_in_background(job, done, lambda message: self.resico.finished(self._error(message), error=True))
 
     def _missing(self) -> None:
         start, end = self.missing.period.period()

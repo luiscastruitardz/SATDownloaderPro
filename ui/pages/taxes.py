@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 
 from reports import diot, tax_return, tax_sources, taxes
 from ui import theme
-from ui.pages.diot import _item, _table, diot_folder, money, month_options
+from ui.pages.diot import _item, _table, bank_file, diot_folder, money, month_options
 from ui.widgets import Card, PageHeader, run_in_background
 
 LINES = ("Impuesto", "Renglón", "A capturar", "XML", "Visor SAT", "Contabilidad", "Diferencia", "Nota")
@@ -55,6 +55,22 @@ def default_view(rfc: str, month: str) -> str:
 
     found = tax_sources.find_payroll_view(Path.home() / "Downloads", rfc, int(month[:4])) if rfc else None
     return str(found) if found else ""
+
+
+def store_returns(rfc: str, names: list[str]) -> tuple[list[tax_return.TaxReturn], list[str]]:
+    """Guarda cada declaración de la empresa en su mes. Devuelve las cargadas y los problemas."""
+
+    loaded, problems = [], []
+    for name in names:
+        try:
+            item = tax_return.read_return(name)
+            if item.rfc != rfc:
+                raise ValueError(f"es de {item.rfc}, no de {rfc}.")
+            tax_return.save_return(item, taxes_folder(item.rfc))
+            loaded.append(item)
+        except (OSError, ValueError) as error:
+            problems.append(f"{Path(name).name}: {error}")
+    return loaded, problems
 
 
 class TaxesPage(QWidget):
@@ -321,16 +337,7 @@ class TaxesPage(QWidget):
     def load_returns(self, names: list[str]) -> None:
         """Guarda cada declaración en su mes; las que no sirven se avisan."""
 
-        loaded, problems = [], []
-        for name in names:
-            try:
-                item = tax_return.read_return(name)
-                if item.rfc != self.ctx.rfc:
-                    raise ValueError(f"es de {item.rfc}, no de {self.ctx.rfc}.")
-                tax_return.save_return(item, taxes_folder(item.rfc))
-                loaded.append(item)
-            except (OSError, ValueError) as error:
-                problems.append(f"{Path(name).name}: {error}")
+        loaded, problems = store_returns(self.ctx.rfc, names)
         if loaded:
             self._save("carpeta_declaraciones", str(Path(names[0]).parent))
             months = ", ".join(diot.month_label(key) for key in sorted({item.month for item in loaded}))
@@ -357,10 +364,7 @@ class TaxesPage(QWidget):
         rfc, month = self.ctx.rfc, self._month_key()
         if not rfc or self._loading:
             return
-        payments_file = str(self.ctx.workspace.read_config().get(f"diot_control_pagos_{rfc}", "") or "")
-        if payments_file and not Path(payments_file).exists():
-            self._say(f"No se encontró el control de pagos de la DIOT: {payments_file}", theme.RED)
-            return
+        payments_file = bank_file(self.ctx, month)
         base, view, books = self.ctx.workspace.cfdi_folder, self._view_file(), self._saved("auxiliares", [])
         self._loading = True
         self.calculate.setEnabled(False)
