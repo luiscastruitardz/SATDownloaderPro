@@ -19,7 +19,7 @@ from cryptography.x509.oid import NameOID
 from lxml import etree
 from openpyxl import Workbook, load_workbook
 
-from reports import efos_69b, xml_review, xml_rules
+from reports import diot, efos_69b, xml_review, xml_rules
 from reports.duplicates import Transfer
 from tests.test_diot import RFC, complement
 from tests.test_diot import invoice as plain_invoice
@@ -279,10 +279,12 @@ class ReviewTests(Folder):
         self.write(U[1], invoice(U[1], day="2025-12-20", method="PPD"), "2025-12")
         self.write("copia", invoice(U[50], subtotal="50.00", vat="8.00"))
         since = time.time() + 100
-        self.assertEqual(xml_review.news(self.load(since=since)), "")
+        self.assertFalse(any(row.is_new for row in self.load(since=since).rows))
+        folder = self.base / "Recibidos" / RFC
+        self.assertEqual((xml_review.years_since(folder, since), xml_review.years_since(folder, 0)), ([], [2025, 2026]))
         review = self.load(since=0)
         self.assertEqual((len(review.rows), review.copies), (4, 1))
-        self.assertEqual(xml_review.news(review), "4 XML nuevos validados: 4 OK, 0 por revisar y 0 por corregir.")
+        self.assertTrue(all(row.is_new for row in review.rows))
         self.assertEqual([row.xml.uuid for row in self.load(year=2025).rows], [U[1]])
 
     def test_issued_are_only_listed(self):
@@ -290,6 +292,24 @@ class ReviewTests(Folder):
         self.metadata([(U[1], "")], "Emitidos")
         row, = self.load(side="Emitidos").rows
         self.assertEqual((row.state, row.issues, row.sat), (xml_review.UNCHECKED, [], xml_review.VALID))
+
+    def test_without_stamp(self):
+        text = invoice(U[1])
+        start, end = text.index("<cfdi:Complemento>"), text.index("</cfdi:Complemento>") + len("</cfdi:Complemento>")
+        self.write("SIN-TIMBRE", text[:start] + text[end:])
+        row, = (row for row in self.load().rows if row.xml.path.stem == "SIN-TIMBRE")
+        self.assertEqual((row.state, row.wrong), ("Corregir", "Sin timbre fiscal"))
+
+    def test_warns_about_the_month_of_the_diot(self):
+        self.write(U[1], invoice(U[1], day="2025-12-20", method="PPD", form="03"), "2025-12")  # se paga en noviembre
+        self.write(U[2], payment(U[2], U[1]))
+        self.write(U[3], invoice(U[3], form="99", day="2026-10-05"), "2026-10")  # de otro mes
+        cfdis, _ = diot.collect(self.base / "Recibidos" / RFC, RFC, workers=2)
+        sheet = diot.build(cfdis, RFC, "2026-11")
+        rows = xml_review.of_worksheet(self.load(), sheet)
+        self.assertEqual(xml_review.warning(rows), "1 factura(s) del mes están por corregir en «XML Descargados»: PPD con forma de pago distinta de 99 (1).")
+        next(entry for entry in sheet.entries if entry.invoice == U[1]).enters = False
+        self.assertEqual(xml_review.warning(xml_review.of_worksheet(self.load(), sheet)), "")
 
     def test_warning_and_excel(self):
         self.write(U[1], invoice(U[1], form="99"))

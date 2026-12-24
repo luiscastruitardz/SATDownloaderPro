@@ -14,9 +14,12 @@ Descripción:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, Signal
 
 from core.network_folder import access_problem
+from core import xml_service
 from core.workspace import Workspace
 from ui.widgets import run_in_background
 from ui.worker import DownloadWorker
@@ -31,6 +34,8 @@ class AppContext(QObject):
     notice = Signal(str, str)
     working = Signal(bool)
     folder_checked = Signal()
+    xml_validated = Signal(str)
+    """Empresa con XML recién validados."""
 
     # Hacia el trabajador (se entregan en su hilo).
     _submit = Signal(str, object)
@@ -67,6 +72,7 @@ class AppContext(QObject):
         self.worker.status.connect(self.status)
         self.worker.notice.connect(self.notice)
         self.worker.busy.connect(self.working)
+        self.worker.downloaded.connect(self.validate_new)
         self._thread.start()
 
         self._timer = QTimer(self)
@@ -137,6 +143,33 @@ class AppContext(QObject):
 
     def verify(self, request_id: str) -> None:
         self._verify.emit(self.rfc, request_id)
+
+    def validate_new(self, rfc: str, since: float, report: Callable[[str], None] | None = None) -> None:
+        """
+        Valida los XML recibidos desde esa hora y avisa el resultado. Los
+        equipos de pólizas no tienen con qué: ni Bancos ni metadata.
+        """
+
+        if self.profile.restricted:
+            return
+        report = report or (lambda _: None)
+        self.status.emit("Validando los XML nuevos…")
+
+        def done(result: tuple[str, bool]) -> None:
+            text, alert = result
+            self.status.emit(text or "Listo")
+            if text:
+                report(text)
+                self.notice.emit(f"{text} Véalos en «XML Descargados»." if alert else text, "warn" if alert else "ok")
+            self.xml_validated.emit(rfc)
+
+        def failed(message: str) -> None:
+            text = f"Los XML se guardaron, pero no se pudieron validar: {message}"
+            self.status.emit("Listo")
+            report(text)
+            self.notice.emit(text, "error")
+
+        run_in_background(lambda: xml_service.news(self.workspace, rfc, since, self.status.emit), done, failed)
 
     def shutdown(self) -> None:
         if not self._thread.isRunning():

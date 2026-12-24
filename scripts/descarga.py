@@ -57,7 +57,7 @@ from sat.sat_gateway import SatAuthenticationError, SatGateway  # noqa: E402
 from sat.soap_client import SatServiceError  # noqa: E402
 from sat.xml_organizer import XmlOrganizer  # noqa: E402
 from shared.paths import Paths  # noqa: E402
-from core import scheduled_task  # noqa: E402
+from core import scheduled_task, xml_service  # noqa: E402
 from core.workspace import BusyError, Workspace  # noqa: E402
 
 DEFAULT_FOLDER = Paths.DOWNLOADS / "DescargaMasiva"
@@ -589,6 +589,7 @@ def _scheduled_run(today: date) -> None:
 
         deadline = datetime.combine(today, time(SCHEDULED_DEADLINE_HOUR, 0))
         failure = ""
+        since = clock.time() - 1
         try:
             _wait(flows, until=deadline, quiet=True)
         except Exception as error:
@@ -607,6 +608,19 @@ def _scheduled_run(today: date) -> None:
                     run["id"], result, "; ".join(problems),
                     requested=run["requested"], skipped=run["skipped"],
                 )
+            for rfc in runs:
+                _validate(rfc, since)
+
+
+def _validate(rfc: str, since: float) -> None:
+    """Valida los XML recibidos en la corrida; si falla, la descarga ya quedó guardada."""
+
+    try:
+        text, _ = xml_service.news(_workspace(), rfc, since)
+        if text:
+            print(f"{rfc}: {text}")
+    except Exception as error:  # noqa: BLE001 - se anota en la bitácora
+        print(f"{rfc}: los XML se guardaron, pero no se pudieron validar: {error}")
 
 
 # ----------------------------------------------------------------------

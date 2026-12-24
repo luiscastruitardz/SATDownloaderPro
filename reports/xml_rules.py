@@ -467,7 +467,9 @@ def check(xmls: list[Xml], context: Context) -> dict[str, list[Issue]]:
             add(by_uuid[row.cfdi.uuid], states[row.state], detail.get(row.state, f"esta dice {row.cfdi.regime} y otras {resico.REGIME}"))
     for match in duplicates.find(cfdis, None, context.control, context.bank):
         if match.kind != duplicates.SEPARATE and match.invoice.uuid in by_uuid:
-            add(by_uuid[match.invoice.uuid], "duplicate", match.other_name or match.other_rfc)
+            others = [f"{one.folio or one.uuid[:8]} del {_day(one.issued)}" for one in match.others[:3]]
+            more = f" y {len(match.others) - 3} más" if len(match.others) > 3 else ""
+            add(by_uuid[match.invoice.uuid], "duplicate", ", ".join([match.other_name or match.other_rfc, *others]) + more)
 
     for uuid, issues in found.items():
         unique = {(issue.key, issue.text): issue for issue in issues}

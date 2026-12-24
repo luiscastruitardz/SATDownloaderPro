@@ -102,6 +102,8 @@ class Review:
     side: str
     year: int
     rows: list[Row]
+    nearby: list[Row] = field(default_factory=list)
+    """Los recibidos del año anterior y el siguiente: un pago del mes puede ser de una factura del otro año."""
     copies: int = 0
     """Archivos con un folio fiscal que ya estaba."""
     notes: list[str] = field(default_factory=list)
@@ -113,7 +115,7 @@ class Review:
 
     def of(self, uuids: Iterable[str]) -> list[Row]:
         wanted = set(uuids)
-        return [row for row in self.rows if row.xml.uuid in wanted]
+        return [row for row in (*self.rows, *self.nearby) if row.xml.uuid in wanted]
 
 
 # ----------------------------------------------------------------------
@@ -197,6 +199,13 @@ def _files(folder: Path, years: set[int]) -> list[tuple[str, os.DirEntry]]:
                     if int(month[:4]) in years:
                         found.append((month, entry))
     return sorted(found, key=lambda pair: (pair[0], pair[1].name))
+
+
+def years_since(folder: Path, since: float) -> list[int]:
+    """Años que tienen archivos creados desde esa hora."""
+
+    years = {int(place.name[:4]) for place in Path(folder).glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]")} | {date.today().year}
+    return sorted({int(month[:4]) for month, entry in _files(Path(folder), years) if entry.stat().st_ctime >= since})
 
 
 def read_folder(
@@ -356,8 +365,6 @@ def load(
             result.copies += int(month[:4]) == year
             continue
         seen.add(xml.uuid)
-        if int(month[:4]) != year:
-            continue
         row = Row(xml, month, OK if received else UNCHECKED, is_new=since is not None and created >= since)
         row.sat = CANCELLED if xml.uuid in cancelled else VALID if xml.uuid in metadata else NO_METADATA
         if row.sat == CANCELLED:
@@ -365,11 +372,13 @@ def load(
         row.issues = list(issues.get(xml.uuid, ()))
         if xml.problem and row.sat != CANCELLED:
             row.issues = [Issue("unreadable", f"No es un CFDI: {xml.problem[0].lower()}{xml.problem[1:].rstrip('.')}")]
+        elif received and not xml.uuid:  # sin folio fiscal no se puede comparar con nada más
+            row.issues = [Issue("stamp", xml_rules.RULES["stamp"].name)]
         if received:
             accepted.split(row)
         elif xml.problem and row.sat != CANCELLED:
             row.state = FIX
-        result.rows.append(row)
+        (result.rows if int(month[:4]) == year else result.nearby).append(row)
     result.rows.sort(key=lambda row: (row.xml.issued or date.min, row.xml.issuer_name, row.xml.folio), reverse=True)
     return result
 
@@ -385,15 +394,8 @@ def summary(rows: list[Row]) -> str:
     count = Counter(row.state for row in rows)
     parts = [f"{count[OK] + count[ACCEPTED]:,} OK", f"{count[REVIEW]:,} por revisar", f"{count[FIX]:,} por corregir"]
     if count[CANCELLED]:
-        parts.append(f"{count[CANCELLED]:,} cancelados")
+        parts.append(f"{count[CANCELLED]:,} " + ("cancelado" if count[CANCELLED] == 1 else "cancelados"))
     return ", ".join(parts[:-1]) + " y " + parts[-1]
-
-
-def news(review: Review) -> str:
-    """Aviso al terminar una descarga; vacío si no hubo XML nuevos."""
-
-    rows = [row for row in review.rows if row.is_new]
-    return f"{len(rows):,} XML nuevos validados: {summary(rows)}." if rows else ""
 
 
 def by_rule(rows: list[Row], level: str = "") -> list[tuple[str, int]]:
@@ -401,6 +403,12 @@ def by_rule(rows: list[Row], level: str = "") -> list[tuple[str, int]]:
 
     found = Counter(key for row in rows for key in {issue.key for issue in row.issues} if not level or xml_rules.RULES[key].level == level)
     return [(xml_rules.RULES[key].name, count) for key, count in found.most_common()]
+
+
+def of_worksheet(review: Review, sheet: diot.Worksheet) -> list[Row]:
+    """Las facturas y complementos que entran en la DIOT del mes, o que faltan por decidir."""
+
+    return review.of(uuid for entry in sheet.entries if entry.enters is not False for uuid in (entry.invoice, entry.cfdi.uuid))
 
 
 def warning(rows: list[Row]) -> str:

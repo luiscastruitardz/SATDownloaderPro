@@ -16,6 +16,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import requests
+
 from sat import endpoints
 from sat.soap_client import SoapClient
 from shared.constants import Constants
@@ -78,6 +80,9 @@ class TestDescargaScript(unittest.TestCase):
             # Sin espera entre consultas para que la prueba sea inmediata.
             mock.patch.object(Constants, "CHECK_INTERVALS_MINUTES", (0,)),
             mock.patch.object(self.script.clock, "sleep"),
+            # La validación no debe tocar los Documentos del usuario ni bajar las listas del SAT.
+            mock.patch("core.xml_service.documents", return_value=self.folder / "Documentos"),
+            mock.patch("reports.efos_69b.requests.get", side_effect=requests.ConnectionError),
         ]
         for patch in patches:
             patch.start()
@@ -223,6 +228,7 @@ class TestDescargaProgramada(TestDescargaScript):
         self.assertIn("Diaria 12/12 a 14/12: aceptada", log)
         self.assertIn("Repaso mensual 11/2026: aceptada", log)
         self.assertIn("no quedan solicitudes pendientes", log)
+        self.assertNotIn("no se pudieron validar", log)
         self.assertFalse(self.script.LOCK_FILE.exists())
 
         # Una segunda corrida el mismo día no repite solicitudes.

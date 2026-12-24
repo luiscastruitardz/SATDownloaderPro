@@ -47,7 +47,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reports import bank_book, diot, diot_visor
+from core import xml_service
+from reports import bank_book, diot, diot_visor, xml_review
 from ui import theme
 from ui.widgets import Card, PageHeader, run_in_background
 
@@ -371,6 +372,11 @@ class DiotPage(QWidget):
         self.summary = QLabel("Elija el mes y presione «Cargar facturas».")
         self.summary.setWordWrap(True)
         card.body.addWidget(self.summary)
+        self.xml_warning = QLabel("")
+        self.xml_warning.setWordWrap(True)
+        self.xml_warning.setStyleSheet(f"color: {theme.RED};")
+        self.xml_warning.hide()
+        card.body.addWidget(self.xml_warning)
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -492,6 +498,7 @@ class DiotPage(QWidget):
         """Otro mes u otro archivo: hay que volver a cargar."""
 
         self.sheet, self._dirty = None, False
+        self.xml_warning.hide()
         self._show_rows()
 
     # -- cargar --------------------------------------------------------
@@ -521,6 +528,7 @@ class DiotPage(QWidget):
             self.sheet, self._dirty = sheet, False
             self.filter.setCurrentText("Por validar" if sheet.pending else "Todas")
             self._show_rows()
+            self._warn_xml(sheet)
             self.status.setToolTip("\n".join(sheet.duplicates))
             if sheet.duplicates:
                 self._say(
@@ -538,6 +546,23 @@ class DiotPage(QWidget):
             self._say(f"No se pudo cargar: {message}", theme.RED)
 
         run_in_background(lambda: diot.prepare(base, rfc, month, payments_file or None, folder), done, failed)
+
+    def _warn_xml(self, sheet: diot.Worksheet) -> None:
+        """Avisa qué XML del mes están por corregir; no cambia si entran o no."""
+
+        self.xml_warning.hide()
+        workspace = self.ctx.workspace
+
+        def work() -> str:
+            review = xml_service.review(workspace, sheet.rfc, xml_review.RECEIVED, int(sheet.month[:4]))
+            return xml_review.warning(xml_review.of_worksheet(review, sheet))
+
+        def show(text: str) -> None:
+            if self.sheet is sheet:  # si ya se cargó otro mes, no aplica
+                self.xml_warning.setText(text)
+                self.xml_warning.setVisible(bool(text))
+
+        run_in_background(work, show, lambda message: show(f"No se pudieron validar los XML del mes: {message}"))
 
     # -- tabla ---------------------------------------------------------
 

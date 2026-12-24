@@ -14,6 +14,7 @@ Descripción:
 
 from __future__ import annotations
 
+import time
 import traceback
 from dataclasses import asdict
 from datetime import datetime
@@ -33,6 +34,7 @@ class DownloadWorker(QObject):
     status = Signal(str)
     notice = Signal(str, str)  # texto, tipo (ok/warn/error/info)
     busy = Signal(bool)
+    downloaded = Signal(str, float)  # empresa y hora desde la que hay XML nuevos
 
     def __init__(self, workspace: Workspace, gateway_factory=None) -> None:
         super().__init__()
@@ -164,8 +166,11 @@ class DownloadWorker(QObject):
         def action():
             flow = self._flow(rfc)
             self.status.emit("Consultando al SAT…")
+            since = time.time() - 1
             report = flow.process(request_id, manual=True)
             self._answer(self._store.get_request(request_id), report)
+            if report.new_cfdis:
+                self.downloaded.emit(rfc, since)
             self._report_next(flow)
 
         if not self._guard(action):
@@ -198,9 +203,15 @@ class DownloadWorker(QObject):
 
     def _process(self, flow) -> None:
         self.status.emit("Consultando al SAT…")
-        for report in flow.process_due():
-            self._announce(report)
-            self.changed.emit()
+        since, new = time.time() - 1, 0
+        try:
+            for report in flow.process_due():
+                new += report.new_cfdis
+                self._announce(report)
+                self.changed.emit()
+        finally:
+            if new:  # aunque falle una solicitud, lo que ya bajó se valida
+                self.downloaded.emit(flow.gateway.rfc, since)
         self._report_next(flow)
 
     def _announce(self, report) -> None:

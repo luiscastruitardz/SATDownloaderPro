@@ -85,6 +85,7 @@ ICONS = {
     "report": "",
     "diot": "\ue9d5",
     "taxes": "\ue8ef",
+    "xml": "\ue8a5",
     "company": "",
     "clock": "",
     "settings": "",

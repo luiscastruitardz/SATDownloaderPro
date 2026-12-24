@@ -15,6 +15,7 @@ Descripción:
 
 from __future__ import annotations
 
+import time
 from datetime import date, datetime
 
 from PySide6.QtCore import QDate, QObject, Qt, Signal
@@ -543,6 +544,7 @@ class PortalPage(QWidget):
                 return
         self._stop = False
         self._set_busy(True)
+        since = time.time() - 1
 
         def work() -> PortalSummary:
             client.stopped = lambda: self._stop
@@ -571,6 +573,10 @@ class PortalPage(QWidget):
                 client.stopped = lambda: False
                 store.close()
 
+        def validate(new) -> None:
+            if new and not metadata and DownloadDirection.RECEIVED in directions:
+                self.ctx.validate_new(rfc, since, self._log)
+
         def done(summary: PortalSummary) -> None:
             self._set_busy(False)
             text = describe(summary, metadata)
@@ -583,6 +589,7 @@ class PortalPage(QWidget):
                 self._log("  " + problem)
             self.window.toast.show_message(text, "warn" if summary.failed or summary.capped_days else "ok")
             self.ctx.data_changed.emit()
+            validate(summary.new)
 
         def failed(message: str) -> None:
             self._set_busy(False)
@@ -592,5 +599,6 @@ class PortalPage(QWidget):
                 self._clear_captcha("La sesión terminó; presione «Mostrar captcha» para entrar de nuevo.")
                 self.new_captcha.setText("Mostrar captcha")
             self.ctx.data_changed.emit()  # puede haber XML nuevos antes de la falla
+            validate(True)
 
         run_in_background(work, done, failed)

@@ -1,0 +1,558 @@
+"""
+===============================================================================
+SAT Downloader Pro
+Archivo    : ui/pages/xml_files.py
+Versión    : 1.0.0
+Autor      : Luis Castruita
+
+Descripción:
+    XML Descargados: los recibidos y emitidos de la empresa, por mes, con el
+    estatus de validación de cada uno y qué está mal. Lo que el contador
+    revisa se acepta con una nota y deja de salir como alerta.
+
+    Las reglas están en reports/xml_rules.py. La app solo señala: no cancela
+    ni rechaza facturas en el SAT.
+===============================================================================
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from datetime import date
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core import xml_service
+from reports import xml_review, xml_rules
+from reports.tax_sources import plain
+from reports.xml_review import ISSUED, RECEIVED, Review, Row
+from ui import logic, theme
+from ui.pages.diot import _item, _table, money
+from ui.pages.reports import reports_folder
+from ui.widgets import Card, PageHeader, run_in_background
+
+ALL = "Todos"
+PAGE_ROWS = 200
+STATE, WRONG, DAY, SUPPLIER, TOTAL = range(5)
+COLUMNS = ("Estatus", "Qué está mal", "Fecha", "Proveedor", "Total", "RFC", "Tipo", "Serie", "Folio", "Folio fiscal", "Método", "Forma", "Estado SAT")
+WIDTHS = (110, 420, 115, 250, 115, 125, 75, 60, 110, 290, 65, 60, 100)
+COLORS = {
+    xml_review.OK: (theme.GREEN, theme.GREEN_SOFT), xml_review.ACCEPTED: (theme.GREEN, theme.GREEN_SOFT),
+    xml_review.REVIEW: (theme.AMBER, theme.AMBER_SOFT), xml_review.FIX: (theme.RED, theme.RED_SOFT),
+    xml_review.CANCELLED: (theme.MUTED, theme.SLATE_SOFT), xml_review.UNCHECKED: (theme.MUTED, theme.SLATE_SOFT),
+}
+
+
+def matches(row: Row, words: list[str]) -> bool:
+    """¿Están todas las palabras en el folio, RFC, nombre, conceptos o en lo que está mal?"""
+
+    xml = row.xml
+    text = plain(" ".join((xml.uuid, xml.issuer, xml.issuer_name, xml.receiver, xml.receiver_name, xml.series + xml.folio, row.wrong, row.note,
+                           *(description for _, description, _ in xml.concepts))))
+    return all(word in text for word in words)
+
+
+class _Progress(QObject):
+    message = Signal(str)
+
+
+class AcceptDialog(QDialog):
+    """Nota con la que se aceptan una o varias facturas."""
+
+    def __init__(self, rows: list[Row], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Aceptar")
+        self.setMinimumWidth(560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(12)
+        one = f"la factura de {rows[0].xml.issuer_name or rows[0].xml.path.name}" if len(rows) == 1 else f"{len(rows)} facturas"
+        text = QLabel(f"Va a aceptar {one}:")
+        text.setWordWrap(True)
+        layout.addWidget(text)
+        reasons = QLabel("\n".join(f"• {name} ({count})" for name, count in xml_review.by_rule(rows)))
+        reasons.setObjectName("muted")
+        reasons.setWordWrap(True)
+        layout.addWidget(reasons)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("Por qué se acepta (por ejemplo: es refacción, no servicio)")
+        layout.addWidget(self.note)
+        names = sorted({row.xml.issuer_name for row in rows if any(issue.rule.level == xml_rules.REVIEW for issue in row.issues)})
+        self.supplier = QCheckBox("Aceptar igual las demás facturas de " + (names[0] if len(names) == 1 else "esos proveedores") + ", también las que lleguen")
+        self.supplier.setToolTip("Solo para lo que dice «Revisar». Lo que dice «Corregir» se acepta factura por factura.")
+        self.supplier.setVisible(bool(names))
+        layout.addWidget(self.supplier)
+        buttons = QDialogButtonBox()
+        self.accept_button = buttons.addButton("Aceptar", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.accept_button.setObjectName("primary")
+        self.accept_button.setEnabled(False)
+        buttons.addButton("Cancelar", QDialogButtonBox.ButtonRole.RejectRole)
+        self.note.textChanged.connect(lambda value: self.accept_button.setEnabled(bool(value.strip())))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
+class XmlFilesPage(QWidget):
+    def __init__(self, ctx, window) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.window = window
+        self.review: Review | None = None
+        self.shown: list[Row] = []
+        """Lo que pasa los filtros, de todas las páginas."""
+        self._page = 0
+        self._loaded: tuple | None = None
+        self._loading: tuple | None = None
+        self._stale = False
+        """Llegaron XML mientras se leía."""
+        self._progress = _Progress(self)
+        self._progress.message.connect(lambda text: self._say(text, theme.MUTED))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(36, 30, 36, 30)
+        layout.setSpacing(18)
+        layout.addWidget(PageHeader(
+            "XML Descargados",
+            "Cada XML recibido se valida al descargarse: OK si todo está bien, o qué está mal si algo falla.",
+        ))
+        layout.addWidget(self._source_card())
+        layout.addWidget(self._list_card(), 1)
+
+        self._typing = QTimer(self)
+        self._typing.setSingleShot(True)
+        self._typing.setInterval(250)
+        self._typing.timeout.connect(self._filter)
+        self.search.textChanged.connect(lambda _: self._typing.start())
+        self.received.toggled.connect(self._side_changed)
+        self.year.currentIndexChanged.connect(lambda _: self._load())
+        self.months.currentItemChanged.connect(lambda *_: self._filter())
+        for box in (self.state, self.kind, self.sat, self.method, self.rule):
+            box.currentIndexChanged.connect(lambda _: self._filter())
+        self.alerts.toggled.connect(lambda _: self._filter())
+        self.table.itemSelectionChanged.connect(self._show_detail)
+        self.table.cellDoubleClicked.connect(lambda *_: self._open_file())
+        ctx.xml_validated.connect(self._new_files)
+        self._show_detail()
+
+    # -- armado --------------------------------------------------------
+
+    def _source_card(self) -> Card:
+        card = Card(padding=16)
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        sides = QVBoxLayout()
+        self.received, self.issued = QRadioButton(RECEIVED), QRadioButton(ISSUED)
+        self.received.setChecked(True)
+        sides.addWidget(self.received)
+        sides.addWidget(self.issued)
+        sides.addStretch()
+        row.addLayout(sides)
+        years = QVBoxLayout()
+        self.year = QComboBox()
+        years.addWidget(self.year)
+        years.addStretch()
+        row.addLayout(years)
+        self.months = QListWidget()
+        self.months.setFixedSize(230, 112)
+        row.addWidget(self.months)
+        texts = QVBoxLayout()
+        self.summary, self.sources = QLabel(""), QLabel("")
+        self.sources.setObjectName("muted")
+        for label in (self.summary, self.sources):
+            label.setWordWrap(True)
+            texts.addWidget(label)
+        texts.addStretch()
+        row.addLayout(texts, 1)
+        buttons = QVBoxLayout()
+        self.reload = QPushButton("Validar otra vez")
+        self.reload.setToolTip("Vuelve a leer la carpeta, el Excel de Bancos y la metadata.")
+        self.reload.clicked.connect(lambda: self._load(True))
+        self.export = QPushButton("Exportar Excel")
+        self.export.setToolTip("Lo que se ve con los filtros elegidos, con el fundamento y qué pedir a cada proveedor.")
+        self.export.clicked.connect(self._export)
+        buttons.addWidget(self.reload)
+        buttons.addWidget(self.export)
+        buttons.addStretch()
+        row.addLayout(buttons)
+        card.body.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.hide()
+        card.body.addWidget(self.progress)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        card.body.addWidget(self.status)
+        return card
+
+    def _list_card(self) -> Card:
+        card = Card(padding=16)
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Buscar folio fiscal, RFC, nombre, folio o concepto")
+        self.search.setClearButtonEnabled(True)
+        self.state, self.rule, self.kind, self.sat, self.method = (QComboBox() for _ in range(5))
+        for box, first, values in (
+            (self.state, "Estatus: todos", xml_review.STATES), (self.kind, "Tipo: todos", xml_review.KINDS.values()),
+            (self.sat, "SAT: todos", (xml_review.VALID, xml_review.CANCELLED, xml_review.NO_METADATA)), (self.method, "Método: todos", ("PUE", "PPD")),
+        ):
+            box.addItem(first, "")
+            for value in values:
+                box.addItem(value, value)
+        self.rule.addItem("Qué está mal: todo", "")
+        self.rule.setMinimumWidth(230)
+        self.alerts = QCheckBox("Solo con alertas")
+        self.alerts.setChecked(True)
+        tools.addWidget(self.search, 1)
+        for widget in (self.state, self.rule, self.kind, self.sat, self.method, self.alerts):
+            tools.addWidget(widget)
+        card.body.addLayout(tools)
+
+        self.table = _table(COLUMNS, tuple(range(len(COLUMNS))))
+        for column, width in enumerate(WIDTHS):
+            self.table.setColumnWidth(column, width)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setMinimumHeight(330)
+        card.body.addWidget(self.table, 1)
+
+        pages = QHBoxLayout()
+        self.count = QLabel("")
+        self.count.setObjectName("muted")
+        self.before, self.after, self.where = QPushButton("‹ Anterior"), QPushButton("Siguiente ›"), QLabel("")
+        self.where.setObjectName("muted")
+        self.before.clicked.connect(lambda: self._turn(-1))
+        self.after.clicked.connect(lambda: self._turn(1))
+        pages.addWidget(self.count, 1)
+        for widget in (self.before, self.where, self.after):
+            pages.addWidget(widget)
+        card.body.addLayout(pages)
+
+        self.detail = QLabel("")
+        self.detail.setWordWrap(True)
+        self.detail.setTextFormat(Qt.TextFormat.RichText)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card.body.addWidget(self.detail)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.accept_rows = QPushButton("Aceptar con nota…")
+        self.accept_rows.setObjectName("primary")
+        self.undo = QPushButton("Quitar aceptación")
+        self.open_file = QPushButton("Ver archivo")
+        self.accept_rows.clicked.connect(self._accept)
+        self.undo.clicked.connect(self._undo)
+        self.open_file.clicked.connect(self._open_file)
+        actions.addStretch()
+        for button in (self.open_file, self.undo, self.accept_rows):
+            actions.addWidget(button)
+        card.body.addLayout(actions)
+        return card
+
+    # -- cargar --------------------------------------------------------
+
+    def _side(self) -> str:
+        return RECEIVED if self.received.isChecked() else ISSUED
+
+    def _key(self) -> tuple:
+        return self.ctx.rfc, self._side(), self.year.currentData()
+
+    def refresh(self) -> None:
+        if not self.isVisible():
+            return  # se lee al abrir la sección
+        years = logic.coverage_years(self.ctx.workspace.cfdi_folder, self.ctx.rfc, date.today()) if self.ctx.rfc else [date.today().year]
+        if years != [self.year.itemData(index) for index in range(self.year.count())]:
+            chosen = self.year.currentData()
+            self.year.blockSignals(True)
+            self.year.clear()
+            for year in years:
+                self.year.addItem(str(year), year)
+            self.year.setCurrentIndex(max(self.year.findData(chosen), 0))
+            self.year.blockSignals(False)
+        if self._key() != self._loaded:
+            self._load()
+
+    def _side_changed(self) -> None:
+        # Los emitidos no se validan todavía: con el filtro de alertas saldría vacío.
+        self.alerts.blockSignals(True)
+        self.alerts.setChecked(self.received.isChecked())
+        self.alerts.blockSignals(False)
+        self._load()
+
+    def _new_files(self, rfc: str) -> None:
+        if rfc != self.ctx.rfc:
+            return
+        self._loaded = None
+        if self._loading:
+            self._stale = True
+        elif self.isVisible():
+            self._load(True)
+
+    def _load(self, force: bool = False) -> None:
+        key = self._key()
+        if not key[0]:
+            self._forget("Agregue una empresa.")
+            return
+        if self._loading:
+            return  # al terminar se revisa si cambió lo elegido
+        if key == self._loaded and not force:
+            return
+        if key != self._loaded:
+            self._forget("")
+        self._loading, self._stale = key, False
+        self.progress.show()
+        self.reload.setEnabled(False)
+        self._say("Leyendo XML… La primera vez puede tardar alrededor de un minuto; después son segundos.", theme.MUTED)
+        workspace, started, report = self.ctx.workspace, time.monotonic(), self._progress.message.emit
+
+        def finish() -> bool:
+            """¿Sigue siendo lo que se pidió?"""
+
+            self._loading = None
+            self.progress.hide()
+            self.reload.setEnabled(True)
+            if key != self._key() or self._stale:
+                self._load(True)
+                return False
+            return True
+
+        def done(review: Review) -> None:
+            if not finish():
+                return
+            self.review, self._loaded = review, key
+            seconds = time.monotonic() - started
+            verb = "validados" if key[1] == RECEIVED else "leídos"
+            self._say(f"{len(review.rows):,} XML de {key[2]} {verb} en {seconds:.0f} s.", theme.GREEN)
+            self._fill_months()
+            self._fill_rules()
+            self._filter()
+
+        def failed(message: str) -> None:
+            if finish():
+                self._say(f"No se pudieron leer: {message}", theme.RED)
+
+        run_in_background(lambda: xml_service.review(workspace, *key, progress=report), done, failed)
+
+    def _forget(self, text: str) -> None:
+        self.review, self._loaded = None, None
+        self.months.blockSignals(True)
+        self.months.clear()
+        self.months.blockSignals(False)
+        self._say(text, theme.MUTED)
+        self._filter()
+
+    def _say(self, text: str, color: str) -> None:
+        self.status.setStyleSheet(f"color: {color};")
+        self.status.setText(text)
+
+    # -- filtros -------------------------------------------------------
+
+    def _fill_months(self) -> None:
+        current = self.months.currentItem()
+        chosen = current.data(Qt.ItemDataRole.UserRole) if current else None
+        self.months.blockSignals(True)
+        self.months.clear()
+        for month in (ALL, *self.review.months):
+            rows = [row for row in self.review.rows if month in (ALL, row.month)]
+            alerts = sum(1 for row in rows if row.state in xml_review.ALERTS)
+            name = f"Todo {self.review.year}" if month == ALL else logic.month_label(month, long=True).capitalize()
+            item = QListWidgetItem(name + (f"  ·  {alerts:,} con alerta" if alerts else f"  ·  {len(rows):,}"))
+            item.setData(Qt.ItemDataRole.UserRole, month)
+            self.months.addItem(item)
+            if month == chosen:
+                self.months.setCurrentItem(item)
+        if self.months.currentItem() is None:
+            self.months.setCurrentRow(min(1, self.months.count() - 1))  # el mes más reciente
+        self.months.blockSignals(False)
+
+    def _fill_rules(self) -> None:
+        chosen = self.rule.currentData()
+        used = {issue.key for row in self.review.rows for issue in row.issues}
+        self.rule.blockSignals(True)
+        self.rule.clear()
+        self.rule.addItem("Qué está mal: todo", "")
+        for key, rule in xml_rules.RULES.items():
+            if key in used:
+                self.rule.addItem(rule.name, key)
+        self.rule.setCurrentIndex(max(self.rule.findData(chosen), 0))
+        self.rule.blockSignals(False)
+
+    def _month_rows(self) -> list[Row]:
+        item = self.months.currentItem()
+        month = item.data(Qt.ItemDataRole.UserRole) if item else ALL
+        return [row for row in self.review.rows if month in (ALL, row.month)] if self.review else []
+
+    def _filter(self, keep_page: bool = False) -> None:
+        rows = self._month_rows()
+        words = plain(self.search.text()).split()
+        kinds = {name: key for key, name in xml_review.KINDS.items()}
+        state, sat, method, rule, kind = (box.currentData() for box in (self.state, self.sat, self.method, self.rule, self.kind))
+        # Al elegir un estatus o una falla, ese filtro manda sobre «Solo con alertas».
+        only = self.alerts.isChecked() and not state
+        self.shown = [
+            row for row in rows
+            if (not only or row.state in xml_review.ALERTS) and (not state or row.state == state) and (not sat or row.sat == sat)
+            and (not method or row.xml.method == method) and (not kind or row.xml.kind == kinds[kind])
+            and (not rule or any(issue.key == rule for issue in row.issues)) and (not words or matches(row, words))
+        ]
+        if only:
+            self.shown.sort(key=lambda row: row.state != xml_review.FIX)  # primero lo que hay que corregir
+        self._page = min(self._page, self._pages() - 1) if keep_page else 0
+        if self.review:
+            checked = self.review.side == RECEIVED
+            self.summary.setText(f"<b>{xml_review.summary(rows)}</b>" if checked else f"<b>{len(rows):,} emitidos.</b> Su validación será la segunda etapa.")
+            notes = [*self.review.notes, *([f"{self.review.copies:,} archivos repetidos no se cuentan."] if self.review.copies else [])]
+            self.sources.setText(" ".join(notes))
+        else:
+            self.summary.setText("")
+            self.sources.setText("")
+        self._show_rows()
+
+    def _pages(self) -> int:
+        return max(1, -(-len(self.shown) // PAGE_ROWS))
+
+    def _turn(self, step: int) -> None:
+        self._page = max(0, min(self._page + step, self._pages() - 1))
+        self._show_rows()
+
+    # -- tabla ---------------------------------------------------------
+
+    def _visible_rows(self) -> list[Row]:
+        return self.shown[self._page * PAGE_ROWS:(self._page + 1) * PAGE_ROWS]
+
+    def _show_rows(self) -> None:
+        issued = self.review is not None and self.review.side == ISSUED
+        self.table.horizontalHeaderItem(SUPPLIER).setText("Cliente" if issued else "Proveedor")
+        rows = self._visible_rows()
+        self.table.blockSignals(True)
+        self.table.clearSelection()
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            xml = row.xml
+            rfc, name = (xml.receiver, xml.receiver_name) if issued else (xml.issuer, xml.issuer_name)
+            values = (row.state, row.wrong or (f"Nota: {row.note}" if row.note else ""), xml_review.long_day(xml.issued), name or xml.path.name,
+                      money(row.total), rfc, xml_review.KINDS.get(xml.kind, xml.kind), xml.series, xml.folio, xml.uuid, xml.method, xml.form, row.sat)
+            for column, value in enumerate(values):
+                item = _item(value, column == TOTAL)
+                item.setToolTip(value)
+                self.table.setItem(index, column, item)
+            color, soft = COLORS[row.state]
+            self.table.item(index, STATE).setForeground(QBrush(QColor(color)))
+            self.table.item(index, STATE).setBackground(QBrush(QColor(soft)))
+        self.table.blockSignals(False)
+        self.table.scrollToTop()
+        alerts = " con alertas" if self.alerts.isChecked() and not self.state.currentData() else ""
+        self.count.setText(f"{len(self.shown):,} comprobantes{alerts}")
+        self.where.setText(f"Página {self._page + 1} de {self._pages()}")
+        self.before.setEnabled(self._page > 0)
+        self.after.setEnabled(self._page + 1 < self._pages())
+        self.export.setEnabled(bool(self.shown))
+        self._show_detail()
+
+    def _selected(self) -> list[Row]:
+        rows = self._visible_rows()
+        return [rows[index.row()] for index in self.table.selectionModel().selectedRows() if index.row() < len(rows)]
+
+    def _show_detail(self) -> None:
+        rows = self._selected()
+        self.accept_rows.setEnabled(any(row.issues and row.xml.uuid for row in rows))
+        self.undo.setEnabled(any(row.accepted for row in rows))
+        self.open_file.setEnabled(len(rows) == 1)
+        if len(rows) != 1:
+            self.detail.setText(f"{len(rows)} facturas seleccionadas." if rows else "Seleccione una factura para ver el fundamento y qué pedir.")
+            return
+        row = rows[0]
+        parts = [f"<b>{issue.text}</b><br>Fundamento: {issue.rule.law}.<br>Qué pedir: {issue.rule.ask}" for issue in row.issues]
+        parts += [f"<b>Aceptada:</b> {issue.text}. Nota: {row.note}" for issue in row.accepted]
+        empty = {xml_review.CANCELLED: "Cancelado en el SAT.", xml_review.UNCHECKED: "Los emitidos todavía no se validan."}
+        self.detail.setText("<br><br>".join(parts) or empty.get(row.state, "Todo está bien."))
+
+    # -- acciones ------------------------------------------------------
+
+    def _accept(self) -> None:
+        rows = [row for row in self._selected() if row.issues and row.xml.uuid]
+        if not rows:
+            return
+        dialog = AcceptDialog(rows, self.window)
+        if dialog.exec():
+            self.save_accepted(rows, dialog.note.text().strip(), dialog.supplier.isChecked())
+
+    def save_accepted(self, rows: list[Row], note: str, supplier: bool = False) -> None:
+        def change(accepted) -> None:
+            for row in rows:
+                accepted.accept(row, note)
+                if supplier:
+                    accepted.accept(row, note, supplier=True)
+
+        self._change(change, f"{len(rows)} factura(s) aceptada(s).")
+
+    def _undo(self) -> None:
+        rows = [row for row in self._selected() if row.accepted]
+        self._change(lambda accepted: [accepted.undo(row) for row in rows], "Se quitó la aceptación.")
+
+    def _change(self, action, text: str) -> None:
+        if not self.review:
+            return
+        accepted = xml_service.accepted(self.review.rfc)
+        try:
+            action(accepted)
+        except OSError as error:
+            self._say(f"No se pudo guardar: {error}", theme.RED)
+            return
+        for row in self.review.rows:
+            if row.issues or row.accepted:
+                accepted.split(row)
+        self._say(text, theme.GREEN)
+        self._fill_months()
+        self._fill_rules()
+        self._filter(keep_page=True)
+
+    def _open_file(self) -> None:
+        rows = self._selected()
+        if len(rows) == 1:
+            subprocess.Popen(["explorer", "/select,", str(rows[0].xml.path)])  # noqa: S603, S607
+
+    def _export(self) -> None:
+        if not self.review or not self.shown:
+            return
+        item = self.months.currentItem()
+        month = item.data(Qt.ItemDataRole.UserRole) if item else ALL
+        period = str(self.review.year) if month == ALL else month
+        title = f"XML {self.review.side.lower()} de {self.review.rfc}, {period}"
+        output = reports_folder() / f"XML {self.review.side} {self.review.rfc} {period}.xlsx"
+        rows, notes = list(self.shown), list(self.review.notes)
+        self.export.setEnabled(False)
+        self.progress.show()
+        self._say("Creando el Excel…", theme.MUTED)
+
+        def finish(text: str, color: str) -> None:
+            self.progress.setVisible(self._loading is not None)
+            self.export.setEnabled(bool(self.shown))
+            self._say(text, color)
+
+        def done(path) -> None:
+            finish(f"Excel guardado: {path.name}", theme.GREEN)
+            os.startfile(str(path))  # noqa: S606
+
+        run_in_background(lambda: xml_review.write_excel(rows, title, output, notes), done,
+                          lambda message: finish(f"No se pudo guardar (¿está abierto el Excel?): {message}", theme.RED))
