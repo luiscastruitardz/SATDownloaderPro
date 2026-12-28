@@ -63,7 +63,7 @@ Cuánto se pagaría si el mes cerrara en la fecha elegida. Contabilidad va atrá
 - «Ya tiene póliza…, pero su factura sigue sin pago»: el pago se registró sin IVA, casi siempre con otro folio. Tampoco se suma.
 - «Por cobrar» y «Por pagar»: lo marcado muestra cómo quedaría el cierre; se guarda por mes.
 - **Visor**: si la hoja «Visor I» trae el mes, compara el IVA cobrado (emitidos) y el acreditable (recibidos) y lista
-  cada diferencia. El visor suma las PUE aunque no estén pagadas; el previo, solo lo pagado.
+  cada diferencia. El visor suma las PUE aunque no estén pagadas (menos las recibidas en efectivo); el previo, solo lo pagado.
 - Es un estimado antes de saldos a favor. No modifica el Excel ni la DIOT.
 
 ## Retención de ISR 1.25% a proveedores RESICO

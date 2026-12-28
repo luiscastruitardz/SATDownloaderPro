@@ -225,6 +225,9 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(sum(item.vat for item in one.differences), one.preview - one.visor)
         self.assertIn((vat_preview.ONLY_VISOR, "B8", -80), [(item.side, item.reference, item.vat) for item in credited.differences])
         self.assertIn((vat_preview.ONLY_PREVIEW, "F2", 320), [(item.side, item.reference, item.vat) for item in credited.differences])
+        # El visor no suma las PUE recibidas en efectivo.
+        self.write("Recibidos", U[9], folio(invoice(U[9], "CAHC721020H90", "2026-11-06"), "B9").replace("MetodoPago=", 'FormaPago="01" MetodoPago=', 1))
+        self.assertEqual(self.prepare().visor[1].xml, 80)
         self.assertEqual(self.prepare(without=("Visor I",)).visor, [])
 
     def test_missing_sheet_and_other_company(self):

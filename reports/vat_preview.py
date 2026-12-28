@@ -42,6 +42,7 @@ from reports.tax_sources import _day, _sheets, amount, plain
 from reports.taxes import BOLD, _previous
 
 PUBLIC = "XAXX010101000"
+CASH = "01"
 RATE = Decimal("0.16")
 CENT = Decimal("0.01")
 CLOSE = Decimal("1")
@@ -750,7 +751,8 @@ def _add_visor(result: Preview, books: Books, received: list, issued: list, canc
         invoices = [SimpleNamespace(kind="I", uuid=uuid, folio=_text(row["folio"]), issuer_name=_text(row[f"nombre {party}"]),
                                     issued=_day(row["fecha"]), method=_text(row["metodo de pago"]).upper()[:3])
                     for row in rows if (uuid := _text(row["uuid"]).upper()) not in listed]
-        one.differences = taxes._mismatches(items, postings, "Visor", ONLY_VISOR, lambda item: item.source[0], _why_not_in_visor,
+        one.differences = taxes._mismatches(items, postings, "Visor", ONLY_VISOR, lambda item: item.source[0],
+                                            lambda invoice, _: _why_not_in_visor(invoice, f"{result.until:%Y-%m}"),
                                             lambda item: item.source[1], taxes._invoice_finder(invoices))
         for difference in one.differences:
             difference.side = {taxes.ONLY_BOOKS: ONLY_PREVIEW}.get(difference.side, difference.side)
@@ -765,11 +767,13 @@ def _add_visor(result: Preview, books: Books, received: list, issued: list, canc
         result.visor.append(one)
 
 
-def _why_not_in_visor(invoice, _) -> str:
+def _why_not_in_visor(invoice, month: str) -> str:
     if invoice is None:
         return "El visor no la trae en este mes"
     if invoice.method == "PPD":
         return f"PPD del {invoice.issued:%d/%m/%Y} sin complemento con pago en este mes"
+    if f"{invoice.issued:%Y-%m}" == month:
+        return f"PUE del {invoice.issued:%d/%m/%Y} en efectivo: el visor no la suma"
     return f"PUE del {invoice.issued:%d/%m/%Y}: el visor la suma en su mes"
 
 
@@ -791,7 +795,8 @@ def _visor_items(xmls: list, rows: list[dict], month: str, issued: bool) -> list
 
     items: dict[str, taxes.Item] = {}
     for xml in xmls:
-        if xml.kind == "I" and xml.method == "PUE" and xml.issued and f"{xml.issued:%Y-%m}" == month:
+        cash = xml.form == CASH and not issued  # el visor de recibidos no suma las pagadas en efectivo
+        if xml.kind == "I" and xml.method == "PUE" and not cash and xml.issued and f"{xml.issued:%Y-%m}" == month:
             vat, _, folio, name = vat_of(xml.uuid)
             if vat:
                 settled = "con pago registrado" if diot._policy(control.get(xml.uuid, {}).get("poliza pago")) else "sin pago registrado"
