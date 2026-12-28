@@ -792,7 +792,7 @@ class DiotPage(QWidget):
     def _ask_visor(self, tried: str, problem: str) -> None:
         if tried:
             problem = problem or (
-                f"{Path(tried).name} no tiene las tablas «Suma de facturas vigentes recibidas tipo ingreso pue» y «… comp pago»."
+                f"{Path(tried).name} no tiene las tablas del visor de recibidos: la de facturas PUE y la de pagos."
             )
             self._say(problem, theme.AMBER)
             QMessageBox.warning(self, "Visor", problem)
