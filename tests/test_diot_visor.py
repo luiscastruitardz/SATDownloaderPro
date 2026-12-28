@@ -33,6 +33,27 @@ def visor_sheet(book, pue_base, pue_vat, pay_base, pay_vat):
         sheet.append(row)
 
 
+def new_visor_sheet(book, received=("PUE", "PPD", "PAGO")):
+    """Acomodo «Naturaleza / Tipo» del visor, con la falta de ortografía del Excel real."""
+
+    sheet = book.create_sheet("Visor I")
+
+    def table(side, kind, count, base, vat):
+        paid = kind == "PAGO"
+        line = [None] * (19 if paid else 20)
+        line[0], line[2] = "Noviembre", count
+        line[13 if paid else 15], line[15 if paid else 17] = base, vat
+        for row in (["Naturalesa:", side], ["Tipo:", kind], [None, "Número de facturas"],
+                    HEADER_CP if paid else HEADER_PUE, line, []):
+            sheet.append(row)
+
+    for kind in ("Todos", "PUE", "PPD", "PAGO"):
+        table("Emitidos", kind, 99, 999999, 159999)
+    amounts = {"PUE": (2, 2000, 320), "PPD": (77, 888888, 142222), "PAGO": (1, 1000, 160)}
+    for kind in received:
+        table("Recibidos", kind, *amounts[kind])
+
+
 class VisorTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -75,6 +96,22 @@ class VisorTests(unittest.TestCase):
         self.assertEqual(visor.sheet, "Visor I")
         self.assertEqual((visor.pue["count"], visor.pue["b16"], visor.pue["i16"]), (2, 2000, 320))
         self.assertEqual((visor.payments["b16"], visor.payments["i16"], visor.payments["ret_iva"]), (1000, 160, 0))
+
+    def test_reads_the_new_layout(self):
+        old = diot_visor.read_visor(self.book, "2026-11")
+        book = Workbook()
+        new_visor_sheet(book)
+        path = self.base / "BANCOS nuevo 2026.xlsx"
+        book.save(path)
+        self.assertEqual(diot_visor.read_visor(path, "2026-11"), old)
+
+    def test_new_layout_without_payments(self):
+        book = Workbook()
+        new_visor_sheet(book, received=("PUE", "PPD"))
+        path = self.base / "incompleto.xlsx"
+        book.save(path)
+        with self.assertRaisesRegex(ValueError, "falta la tabla"):
+            diot_visor.read_visor(path, "2026-11")
 
     def test_other_year_and_missing_tables(self):
         with self.assertRaises(ValueError):

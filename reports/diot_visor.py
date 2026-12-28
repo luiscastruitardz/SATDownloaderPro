@@ -16,9 +16,10 @@ Descripción:
       totales, así que esta diferencia no se puede abrir por factura.
     - XML contra DIOT: se explica factura por factura.
 
-    Los datos del visor salen de un Excel con las tablas «Suma de facturas
-    vigentes recibidas tipo ingreso pue» y «… comp pago» (por ejemplo, la
-    hoja «Visor I» del Excel de Bancos).
+    Los datos del visor salen de la hoja «Visor I» del Excel de Bancos, en
+    cualquiera de sus dos acomodos: tablas con «Naturaleza: Recibidos» y
+    «Tipo: PUE» o «PAGO», o tablas con el título «Suma de facturas vigentes
+    recibidas tipo ingreso pue» y «… comp pago».
 ===============================================================================
 """
 
@@ -41,6 +42,8 @@ TITLES = {
     PUE: "facturas vigentes recibidas tipo ingreso pue",
     PPD: "facturas vigentes recibidas tipo ingreso comp pago",
 }
+TYPES = {"pue": PUE, "pago": PPD}
+"""«Tipo:» de las tablas de recibidos -> cuál es. «Todos» y «PPD» no se comparan."""
 CONCEPTS = {
     "count": "CFDI vigentes", "noobj": "No objeto", "exe": "Exento", "b0": "Base tasa 0%",
     "b8": "Base 8%", "b16": "Base 16%", "i8": "IVA 8%", "i16": "IVA 16%",
@@ -128,6 +131,12 @@ def _columns(cells: list) -> dict[str, int]:
     return found
 
 
+def _beside(row) -> str:
+    """Lo escrito a la derecha de «Naturaleza:» o «Tipo:»."""
+
+    return next((str(cell).strip().lower() for cell in row[1:] if cell not in (None, "")), "")
+
+
 def read_visor(path: Path | str, month: str) -> Visor | None:
     """Renglones del mes de las dos tablas del visor; None si el libro no las tiene."""
 
@@ -142,7 +151,7 @@ def read_visor(path: Path | str, month: str) -> Visor | None:
     try:
         for sheet in sorted(book.worksheets, key=lambda item: "visor" not in item.title.lower()):
             found: dict[str, dict[str, Decimal]] = {}
-            current, header = None, None
+            current, header, received = None, None, False
             for row in sheet.iter_rows(max_row=300, values_only=True):
                 first = " ".join(str(row[0]).lower().split()) if row and row[0] is not None else ""
                 title = next((kind for kind, text in TITLES.items() if first.endswith(text)), None)
@@ -150,6 +159,10 @@ def read_visor(path: Path | str, month: str) -> Visor | None:
                     current, header = title, None
                 elif first.startswith("suma de"):
                     current = None
+                elif first.startswith("natural"):
+                    current, received = None, _beside(row).startswith("recibid")
+                elif first.rstrip(" :") == "tipo":
+                    current, header = TYPES.get(_beside(row)) if received else None, None
                 elif current and first == "periodo":
                     header = _columns(list(row))
                     if not {"count", "b16", "i16"} <= set(header):
