@@ -45,6 +45,27 @@ validado en la DIOT. Renglones: IVA trasladado, IVA acreditable, neto, IVA reten
 - «Falta validar» quiere decir que hay facturas del mes sin decidir en la DIOT. Diferencias hasta $1 cuadran.
 - «Cuadra en suma»: el ISR 10% y el RESICO se declararon en un solo renglón.
 
+## Previo de IVA (en «DIOT»)
+
+Cuánto se pagaría si el mes cerrara en la fecha elegida. Contabilidad va atrás del banco, así que se suma:
+
+| Concepto | De dónde sale |
+|---|---|
+| Cobrado y acreditable con póliza | Hojas «IVA Tras» e «IVA Acre», hasta la fecha |
+| Cobros sin póliza | Complementos y facturas PUE sin póliza, y depósitos por el importe exacto de una factura |
+| Público en general (estimado) | Depósitos sin póliza de hasta $20,000, con el 16% incluido, mientras no exista la factura global |
+| Pagos sin póliza | Pagos del banco cruzados con su factura |
+| Comisiones | El IVA que cobró el banco |
+
+- Una póliza con fecha posterior al corte no cuenta como registrada: sirve también para ver un mes ya cerrado.
+- **Cruce de pagos**: el proveedor se reconoce por su RFC, por su cuenta (según lo ya pagado) o por su nombre, y el
+  importe debe coincidir: una factura, varias facturas o varios pagos de una factura. Si hay duda queda «Por confirmar» y no se suma.
+- «Ya tiene póliza…, pero su factura sigue sin pago»: el pago se registró sin IVA, casi siempre con otro folio. Tampoco se suma.
+- «Por cobrar» y «Por pagar»: lo marcado muestra cómo quedaría el cierre; se guarda por mes.
+- **Visor**: si la hoja «Visor I» trae el mes, compara el IVA cobrado (emitidos) y el acreditable (recibidos) y lista
+  cada diferencia. El visor suma las PUE aunque no estén pagadas; el previo, solo lo pagado.
+- Es un estimado antes de saldos a favor. No modifica el Excel ni la DIOT.
+
 ## Retención de ISR 1.25% a proveedores RESICO
 
 Toda factura vigente de una persona física (RFC de 13) con régimen 626 debe traer la retención de ISR del
@@ -71,4 +92,5 @@ Se ve en «Validar IVA», pestaña «RESICO por revisar» (facturas del mes en l
 - `reports/bank_book.py`: ubica el Excel de Bancos de cada empresa.
 - `reports/resico.py`: retención del 1.25% a personas físicas RESICO.
 - `reports/vat_check.py` y `ui/pages/vat_check.py`: «Validar IVA».
+- `reports/vat_preview.py` y `ui/pages/vat_preview.py`: «Previo de IVA».
 - Lo cargado se guarda en `Documentos\SATDownloaderPro\Impuestos\RFC\AAAA-MM`.
