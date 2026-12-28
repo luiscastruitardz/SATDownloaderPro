@@ -71,6 +71,20 @@ class PayrollTests(unittest.TestCase):
         self.assertEqual(row["Total Perce"], 2522.73)
         self.assertEqual(result.validations, [])
 
+    def test_cfdi_33_brings_the_employee(self):
+        self.write("a.xml", nomina("U1").replace(b"cfd/4", b"cfd/3").replace(b'Version="4.0"', b'Version="3.3"'))
+        result = payroll_excel.collect_payroll(self.folder)
+        self.assertEqual((result.rows[0]["RFC Receptor"], result.rows[0]["Nombre Receptor"]), ("CAAE8803021B2", "ERASMO CABRAL ADAME"))
+        self.assertEqual(result.validations, [])
+
+    def test_concept_repeated_in_one_receipt_is_added(self):
+        line = b'<nomina12:Deduccion TipoDeduccion="002" Concepto="ISR" Importe="68.47"/>'
+        self.assertIn(line, nomina("U1"))
+        self.write("a.xml", nomina("U1", retenido="100.00").replace(line, line + line.replace(b"68.47", b"31.53")))
+        result = payroll_excel.collect_payroll(self.folder)
+        self.assertEqual((result.rows[0]["ISR XML"], result.rows[0]["DED - ISR"]), (100.0, 100.0))
+        self.assertEqual(result.validations, [])
+
     def test_validations_and_period(self):
         self.write("a.xml", nomina("U1", isr="50", depto="OTRO", rfc="XX"))
         self.write("b.xml", nomina("U1"))

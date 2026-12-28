@@ -15,6 +15,9 @@ Descripción:
     mismo orden, mismos valores y mismas validaciones, más las columnas
     «Total Gravados», «Total Exentos» y «Total Perce» del reporte de ejemplo.
     Aquí se elige el periodo (por la fecha del CFDI) y la empresa.
+
+    A diferencia del .py: lee también CFDI 3.3 (nóminas de 2022 y 2023) y, si
+    un recibo repite un concepto o el ISR en varios renglones, los suma.
 ===============================================================================
 """
 
@@ -30,7 +33,6 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 NS = {
-    "cfdi": "http://www.sat.gob.mx/cfd/4",
     "nomina12": "http://www.sat.gob.mx/nomina12",
     "tfd": "http://www.sat.gob.mx/TimbreFiscalDigital",
 }
@@ -108,12 +110,17 @@ def read_payroll(path: Path, content: bytes | None = None) -> dict | None:
         month = ""
 
     isr = root.xpath('.//nomina12:Deduccion[@TipoDeduccion="002"]', namespaces=NS)
+    receiver = root.find("{*}Receptor")  # el espacio de nombres cambia entre CFDI 3.3 y 4.0
+    receiver = {} if receiver is None else receiver
+
+    def add(name: str, value: float) -> None:
+        data[name] = round(data.get(name, 0.00) + value, 2)
 
     data = {
         "Fecha": root.get("Fecha", ""),
         "UUID": _first(root, ".//tfd:TimbreFiscalDigital", "UUID"),
-        "RFC Receptor": _first(root, "./cfdi:Receptor", "Rfc"),
-        "Nombre Receptor": _first(root, "./cfdi:Receptor", "Nombre"),
+        "RFC Receptor": receiver.get("Rfc", ""),
+        "Nombre Receptor": receiver.get("Nombre", ""),
         "Tipo Nomina": _first(root, ".//nomina12:Nomina", "TipoNomina"),
         "Fecha de Pago": payment_date,
         "Mes": month,
@@ -122,7 +129,7 @@ def read_payroll(path: Path, content: bytes | None = None) -> dict | None:
         "SubTotal": _number(root.get("SubTotal", "")),
         "Descuento": _number(root.get("Descuento", "")),
         "Total": _number(root.get("Total", "")),
-        "ISR XML": _number(isr[0].get("Importe", "0.00") if isr else "0.00"),
+        "ISR XML": round(sum((_number(item.get("Importe")) for item in isr), 0.00), 2),
         "Departamento": department,
         "Ciudad": city(department),
         "Num Empleado": _first(root, ".//nomina12:Receptor", "NumEmpleado"),
@@ -149,19 +156,19 @@ def read_payroll(path: Path, content: bytes | None = None) -> dict | None:
         data["Total Gravados"] += taxed
         data["Total Exentos"] += exempt
         data["Total Perce"] += taxed + exempt
-        data[f"PER - {concept} - Total"] = taxed + exempt
-        data[f"PER - {concept} - Gravado"] = taxed
-        data[f"PER - {concept} - Exento"] = exempt
+        add(f"PER - {concept} - Total", taxed + exempt)
+        add(f"PER - {concept} - Gravado", taxed)
+        add(f"PER - {concept} - Exento", exempt)
 
     for item in root.xpath(".//nomina12:Deduccion", namespaces=NS):
-        data[f"DED - {item.get('Concepto', 'Sin concepto')}"] = _number(item.get("Importe", "0.00"))
+        add(f"DED - {item.get('Concepto', 'Sin concepto')}", _number(item.get("Importe", "0.00")))
 
     for item in root.xpath(".//nomina12:OtroPago", namespaces=NS):
         concept = item.get("Concepto", "Sin concepto")
-        data[f"OP - {concept}"] = _number(item.get("Importe", "0.00"))
+        add(f"OP - {concept}", _number(item.get("Importe", "0.00")))
         subsidy = _first(item, ".//nomina12:SubsidioAlEmpleo", "SubsidioCausado")
         if subsidy:
-            data[f"OP - {concept} - SubsidioCausado"] = _number(subsidy)
+            add(f"OP - {concept} - SubsidioCausado", _number(subsidy))
 
     for name in ("Total Gravados", "Total Exentos", "Total Perce"):
         data[name] = round(data[name], 2)
