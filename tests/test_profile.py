@@ -118,7 +118,31 @@ class NetworkFolderTests(unittest.TestCase):
                     self.assertEqual(len(attempts), 1, attempts)
                     self.assertIn("bloqueada", window.pages[0].folder_text.text())
                     self.assertTrue(window.pages[0].coverage_card.isHidden())
-                    self.assertFalse(window.pages[2].payments.run.isEnabled())
+                    names = [name for _, name, _ in window.sections]
+                    page = {name: window.pages[index] for index, name in enumerate(names)}
+                    self.assertFalse(page["Reportes"].payments.run.isEnabled())
+
+                    # Ningún módulo insiste: cada intento puede bloquear la cuenta.
+                    ctx.set_company("BBB010101BBB")
+                    window.go(names.index("XML Descargados"))
+                    page["XML Descargados"].reload.click()
+                    page["DIOT"]._load()
+                    page["IVA"].preview._calculate()
+                    page["IVA"].check._validate()
+                    page["Impuestos"]._calculate()
+                    QThreadPool.globalInstance().waitForDone(5000)
+                    app.processEvents()
+                    self.assertEqual(len(attempts), 1, attempts)
+                    for status in (page["XML Descargados"].status, page["DIOT"].status, page["IVA"].preview.status,
+                                   page["IVA"].check.status, page["Impuestos"].status):
+                        self.assertIn("bloqueada", status.text())
+
+                    # Sin sueldos del personal ni reportes de metadata.
+                    reports = page["Reportes"]
+                    self.assertEqual([card.isHidden() for card in (reports.payroll, reports.missing, reports.metadata)], [True] * 3)
+                    self.assertFalse(any(card.isHidden() for card in (
+                        reports.payments, reports.withholdings, reports.resico, reports.efos, reports.duplicates)))
+                    self.assertEqual(page["XML Descargados"].kind.findData("Nómina"), -1)
                 finally:
                     ctx.shutdown()
 
@@ -150,7 +174,7 @@ class SectionsTests(unittest.TestCase):
         from ui.main_window import SECTIONS, sections_for
 
         names = [text for _icon, text, _page in sections_for(Profile("polizas"))]
-        self.assertEqual(names, ["Panel", "Descarga masiva", "Reportes"])
+        self.assertEqual(names, ["Panel", "Descarga masiva", "XML Descargados", "Reportes", "DIOT", "IVA", "Impuestos"])
         self.assertEqual(sections_for(Profile()), SECTIONS)
 
 

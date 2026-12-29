@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import xml_service
+from core.network_folder import why_not_ready
 from reports import xml_review, xml_rules
 from reports.tax_sources import plain
 from reports.xml_review import ISSUED, RECEIVED, Review, Row
@@ -58,6 +59,7 @@ from ui.widgets import Card, PageHeader, run_in_background
 
 ALL = "Todos"
 WITH_POLICY = "Con póliza"
+PAYROLL = "N"
 FILTER_ROOM = 50
 """Orillas y flecha de cada filtro."""
 COMPARED_LINES = 6
@@ -298,6 +300,8 @@ class XmlFilesPage(QWidget):
             box.addItem(first, "")
             for value in values:
                 box.addItem(value, value)
+        if self.ctx.profile.restricted:
+            self.kind.removeItem(self.kind.findData(xml_review.KINDS[PAYROLL]))
         self.rule.addItem("Qué está mal", "")
         self.rule.view().setMinimumWidth(270)  # la lista abierta muestra los nombres completos
         self.rule.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -369,6 +373,10 @@ class XmlFilesPage(QWidget):
     def refresh(self) -> None:
         if not self.isVisible():
             return  # se lee al abrir la sección
+        if problem := why_not_ready(self.ctx):
+            if not self._loading:
+                self._forget(problem)
+            return
         years = logic.coverage_years(self.ctx.workspace.cfdi_folder, self.ctx.rfc, date.today()) if self.ctx.rfc else [date.today().year]
         if years != [self.year.itemData(index) for index in range(self.year.count())]:
             chosen = self.year.currentData()
@@ -404,6 +412,9 @@ class XmlFilesPage(QWidget):
             return
         if self._loading:
             return  # al terminar se revisa si cambió lo elegido
+        if problem := why_not_ready(self.ctx):
+            self._forget(problem)
+            return
         if key == self._loaded and not force:
             return
         if key != self._loaded:
@@ -428,6 +439,8 @@ class XmlFilesPage(QWidget):
         def done(review: Review) -> None:
             if not finish():
                 return
+            if self.ctx.profile.restricted:  # en los equipos de pólizas no se ven los sueldos
+                review.rows = [row for row in review.rows if row.xml.kind != PAYROLL]
             self.review, self._loaded = review, key
             seconds = time.monotonic() - started
             verb = "validados" if key[1] == RECEIVED else "leídos"

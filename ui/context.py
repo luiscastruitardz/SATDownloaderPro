@@ -146,11 +146,12 @@ class AppContext(QObject):
 
     def validate_new(self, rfc: str, since: float, report: Callable[[str], None] | None = None) -> None:
         """
-        Valida los XML recibidos desde esa hora y avisa el resultado. Los
-        equipos de pólizas no tienen con qué: ni Bancos ni metadata.
+        Valida los XML recibidos desde esa hora y avisa el resultado. En los
+        equipos de pólizas solo se actualiza «XML Descargados», sin avisos.
         """
 
         if self.profile.restricted:
+            self.xml_validated.emit(rfc)
             return
         report = report or (lambda _: None)
         self.status.emit("Validando los XML nuevos…")

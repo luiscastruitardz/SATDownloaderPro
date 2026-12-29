@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import xml_service
+from core.network_folder import why_not_ready
 from reports import bank_book, diot, diot_visor, xml_review
 from ui import theme
 from ui.widgets import Card, PageHeader, run_in_background
@@ -508,7 +509,12 @@ class DiotPage(QWidget):
         rfc, month = self.ctx.rfc, self._month_key()
         base = self.ctx.workspace.cfdi_folder
         payments_file = self._file_path()
-        if not rfc or self._loading or not self._may_discard():
+        if not rfc or self._loading:
+            return
+        if problem := why_not_ready(self.ctx):
+            self._say(problem, theme.AMBER)
+            return
+        if not self._may_discard():
             return
         if payments_file and not Path(payments_file).exists():
             self._say(f"No se encontró el Excel de Bancos: {payments_file}", theme.RED)

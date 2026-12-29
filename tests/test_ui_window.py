@@ -464,6 +464,28 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((page.model.rowCount(), page.alerts.isChecked()), (0, False))
         self.assertIn("segunda etapa", page.summary.text())
 
+    def test_payroll_is_hidden_in_restricted_computers(self):
+        from core.profile import Profile
+        from tests.test_payroll_excel import nomina
+        from tests.test_xml_review import U, invoice
+        from ui.pages.xml_files import XmlFilesPage
+
+        year = datetime.now().year
+        for profile, kinds in ((Profile(), ["I", "N"]), (Profile("polizas"), ["I"])):
+            ctx = self._context()
+            ctx.profile = profile
+            folder = ctx.workspace.cfdi_folder / "Emitidos" / RFC / f"{year}-01"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{U[1]}.xml").write_text(invoice(U[1]), encoding="utf-8")
+            (folder / f"{U[2]}.xml").write_bytes(nomina(U[2]))
+            page = XmlFilesPage(ctx, None)
+            self.addCleanup(page.deleteLater)
+            page.issued.setChecked(True)
+            page.show()
+            page.refresh()
+            self._wait(lambda page=page: page.review is not None and page.review.side == "Emitidos")
+            self.assertEqual(sorted(row.xml.kind for row in page.review.rows), kinds)
+
     def test_new_files_are_validated_and_announced(self):
         from tests.test_xml_review import U, invoice
 

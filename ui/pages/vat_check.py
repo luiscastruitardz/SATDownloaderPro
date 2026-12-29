@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import xml_service
+from core.network_folder import why_not_ready
 from reports import diot, resico, tax_return, tax_sources, taxes, vat_check, xml_review
 from ui import logic, theme
 from ui.pages.diot import _item, _table, bank_file, bank_text, diot_folder, money
@@ -68,6 +69,8 @@ class VatCheckPanel(QWidget):
         self._blocked = blocked
         """Por qué no se puede validar ese mes todavía."""
         self._seen: tax_return.TaxReturn | None = None
+        self._years_of = ""
+        """Empresa de la que ya se leyeron los años con XML."""
         month = month or f"{date.today().replace(day=1) - timedelta(days=1):%Y-%m}"  # el mes anterior es el que se presenta
         self.source: taxes.Taxes | None = None
         self.found: dict[str, list[taxes.Mismatch]] = {}
@@ -152,7 +155,10 @@ class VatCheckPanel(QWidget):
     # -- estado --------------------------------------------------------
 
     def _fill_years(self, chosen: int) -> None:
-        years = {*logic.coverage_years(self.ctx.workspace.cfdi_folder, self.rfc, date.today()), chosen} if self.rfc else {chosen}
+        years = {chosen, date.today().year}
+        if self.rfc and not why_not_ready(self.ctx):
+            years.update(logic.coverage_years(self.ctx.workspace.cfdi_folder, self.rfc, date.today()))
+            self._years_of = self.rfc
         self.year.blockSignals(True)
         self.year.clear()
         for year in sorted(years, reverse=True):
@@ -167,7 +173,10 @@ class VatCheckPanel(QWidget):
             self.rfc = self.ctx.rfc
             self._fill_years(self.year.currentData())
             self._changed()
-        elif self._presented() != self._seen:
+            return
+        if self.rfc != self._years_of:
+            self._fill_years(self.year.currentData())  # ya se pudo entrar a la carpeta de red
+        if self._presented() != self._seen:
             self._compare()  # se cargó la declaración en otra sección
         else:
             self.books_label.setText(bank_text(bank_file(self.ctx, self.month_key())))
@@ -201,7 +210,7 @@ class VatCheckPanel(QWidget):
         month, rfc = self.month_key(), self.rfc
         if self._loading or not rfc:
             return
-        if reason := self._blocked(month):
+        if reason := why_not_ready(self.ctx) or self._blocked(month):
             self._say(reason, theme.AMBER)
             return
         if month > f"{date.today():%Y-%m}":

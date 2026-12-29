@@ -61,3 +61,14 @@ def access_problem(folder: Path | str) -> str:
             return ""
     except OSError as error:
         return describe(error, folder)
+
+
+def why_not_ready(ctx) -> str:
+    """
+    Por qué no se puede leer todavía la carpeta de red; vacío si se puede.
+    Las pantallas lo revisan antes de leer: cada intento fallido puede
+    bloquear la cuenta de red.
+    """
+
+    problem = getattr(ctx, "folder_problem", "")
+    return "Revisando el acceso a la carpeta de red…" if problem is None else problem

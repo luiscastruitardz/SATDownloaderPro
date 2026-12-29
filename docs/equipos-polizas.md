@@ -7,7 +7,11 @@ descarga y actualizar»**.
 
 ## Qué ven en esos equipos
 
-- Menú: **Panel**, **Descarga masiva** (solo XML recibidos) y **Reportes**.
+- Menú: **Panel**, **Descarga masiva** (solo XML recibidos), **XML Descargados**, **Reportes**, **DIOT**, **IVA** e **Impuestos**.
+- En Reportes no salen Nóminas, XML faltantes ni Metadata a Excel, y en XML Descargados no salen los recibos de
+  nómina. Esto los oculta en la app; el acceso a la carpeta `Emitidos` se controla en Windows.
+- El Excel de Bancos, lo aplicado en la DIOT, las declaraciones y lo autorizado se leen de los Documentos de cada
+  computadora: todavía no se comparten entre equipos.
 - Sin WebService, sin e.firma, sin descarga automática y sin Configuración.
 - Los XML se guardan en `\\GERENCIACIGSA\Recibidos\<RFC>\<AAAA-MM>\<uuid>.xml`, la
   misma carpeta que ya importa la app de pólizas.

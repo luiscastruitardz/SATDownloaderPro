@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import xml_service
+from core.network_folder import why_not_ready
 from reports import vat_preview
 from ui import theme
 from ui.date_field import DateField
@@ -175,6 +176,9 @@ class VatPreviewPanel(QWidget):
 
     def _calculate(self) -> None:
         if self._loading or not self.rfc:
+            return
+        if problem := why_not_ready(self.ctx):
+            self._say(problem, theme.AMBER)
             return
         until = self.day()
         book = bank_file(self.ctx, f"{until:%Y-%m}")

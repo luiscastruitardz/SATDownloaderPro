@@ -330,6 +330,10 @@ class ReportsPage(QWidget):
         self.metadata.run.clicked.connect(self._metadata)
         layout.addWidget(self.metadata)
         layout.addStretch()
+        if ctx.profile.restricted:
+            # Equipos de pólizas: sin sueldos del personal ni reportes de metadata.
+            for card in (self.payroll, self.missing, self.metadata):
+                card.hide()
 
     def refresh(self) -> None:
         # Sin acceso a la carpeta de red no se lee nada (el Panel dice por qué).

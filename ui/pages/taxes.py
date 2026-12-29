@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.network_folder import why_not_ready
 from reports import diot, tax_return, tax_sources, taxes
 from ui import theme
 from ui.pages.diot import _item, _table, bank_file, diot_folder, money, month_options
@@ -363,6 +364,9 @@ class TaxesPage(QWidget):
     def _calculate(self) -> None:
         rfc, month = self.ctx.rfc, self._month_key()
         if not rfc or self._loading:
+            return
+        if problem := why_not_ready(self.ctx):
+            self._say(problem, theme.AMBER)
             return
         payments_file = bank_file(self.ctx, month)
         base, view, books = self.ctx.workspace.cfdi_folder, self._view_file(), self._saved("auxiliares", [])
