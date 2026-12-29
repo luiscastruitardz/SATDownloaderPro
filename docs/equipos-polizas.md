@@ -53,6 +53,13 @@ La copia se actualiza cada minuto con la app del administrador abierta, y al ter
 ver lo nuevo, en pólizas se vuelve a cargar o calcular. No se comparten los auxiliares ni el visor de nóminas de
 Impuestos. Para dejar de compartir: quitar el recurso `Consulta` en Windows y borrar la carpeta.
 
+## Solo recibidos en la carpeta Recibidos
+
+En esos equipos los XML se bajan únicamente con **Descarga masiva**; no se guarda ni se copia nada a mano en
+`Recibidos`. Si pasa, la app del administrador lo corrige cada vez que valida: mueve a `Apartados` los emitidos que ya
+están en `Emitidos` y las copias dentro del mismo mes, avisa cuántos fueron y qué cuenta los guardó, y deja la relación
+en Excel. No borra nada, y lo que no tiene original no se mueve.
+
 ## Requisitos
 
 - GERENCIACIGSA encendido y con las carpetas `Recibidos` y `Emitidos` compartidas.

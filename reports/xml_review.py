@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import requests
 from openpyxl import Workbook
@@ -141,6 +142,8 @@ class Review:
     """Archivos con un folio fiscal que ya estaba."""
     notes: list[str] = field(default_factory=list)
     """Qué fuentes se usaron y cuáles faltaron: «Bancos: …», «Lista 69-B: …»."""
+    moved: str = ""
+    """Lo que se apartó de Recibidos en esta lectura; vacío si nada."""
 
     @property
     def months(self) -> list[str]:
@@ -407,12 +410,13 @@ def policies(xml: Xml, control: dict[str, diot.PaidRow], cancelled: bool) -> str
 def load(
     base: Path | str, rfc: str, side: str, year: int, cache: Cache, accepted: Accepted, bank_files: list[Path | str] = (),
     lists_folder: Path | None = None, today: date | None = None, since: float | None = None,
-    progress: Callable[[str], None] = lambda _: None,
+    progress: Callable[[str], None] = lambda _: None, tidy: Callable[[list], Any] | None = None,
 ) -> Review:
     """
     Los XML del año con su estatus. Para los recibidos se leen también el
     año anterior y el siguiente, donde pueden estar la factura o su
-    complemento. «since» marca como nuevos los creados desde esa hora.
+    complemento. «since» marca como nuevos los creados desde esa hora. «tidy»
+    aparta lo que no va en Recibidos (core/stray_files.py).
     """
 
     base, rfc, today = Path(base), rfc.upper(), today or date.today()
@@ -420,6 +424,11 @@ def load(
     received = side == RECEIVED
     with _TURN:  # dos lecturas a la vez harían el trabajo dos veces
         files = read_folder(base / side / rfc, rfc, {year - 1, year, year + 1} if received else {year}, cache, not received, progress)
+        if received and tidy is not None:
+            progress("Revisando que todo sea recibido…")
+            tidied = tidy(files)
+            files, result.moved = tidied.files, tidied.summary
+            result.notes += tidied.notes
         progress("Validando…" if received else "Preparando la lista…")
         used, metadata = saved_metadata(metadata_folder(base, side, rfc))
         if not used:

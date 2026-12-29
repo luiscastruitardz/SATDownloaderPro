@@ -451,6 +451,8 @@ class XmlFilesPage(QWidget):
             if self.ctx.profile.restricted:  # en los equipos de pólizas no se ven los sueldos
                 review.rows = [row for row in review.rows if row.xml.kind != PAYROLL]
             self.review, self._loaded = review, key
+            if review.moved:
+                self.ctx.notice.emit(f"Se apartaron {review.moved}. Están en la carpeta Apartados, no se borró nada.", "warn")
             seconds = time.monotonic() - started
             verb = "validados" if key[1] == RECEIVED else "leídos"
             self._say(f"{len(review.rows):,} XML de {key[2]} {verb} en {seconds:.0f} s.", theme.GREEN)
@@ -462,7 +464,7 @@ class XmlFilesPage(QWidget):
             if finish():
                 self._say(f"No se pudieron leer: {message}", theme.RED)
 
-        run_in_background(lambda: xml_service.review(workspace, *key, progress=report), done, failed)
+        run_in_background(lambda: xml_service.review(workspace, *key, progress=report, tidy=True), done, failed)
 
     def _forget(self, text: str) -> None:
         self.review, self._loaded = None, None

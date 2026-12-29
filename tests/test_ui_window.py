@@ -495,6 +495,30 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(lines[-1], "<b>Archivos repetidos:</b> 75, no se cuentan.")
         self.assertTrue(all(line.startswith("<b>") for line in lines), lines)
 
+    def test_copies_are_set_aside_and_announced(self):
+        from core.profile import Profile
+        from tests.test_xml_review import U, invoice
+        from ui.pages.xml_files import XmlFilesPage
+
+        folder = self.workspace.cfdi_folder / "Recibidos" / RFC / f"{datetime.now():%Y}-01"
+        folder.mkdir(parents=True)
+        copy = folder / f"{U[1]} (1).xml"
+        for path in (folder / f"{U[1].lower()}.xml", copy):
+            path.write_text(invoice(U[1]), encoding="utf-8")
+        for profile, stays in ((Profile("polizas"), True), (Profile(), False)):
+            self.workspace.profile = profile
+            ctx, notices = self._context(), []
+            ctx.folder_problem = ""
+            ctx.notice.connect(lambda text, kind, found=notices: found.append((text, kind)))
+            page = XmlFilesPage(ctx, None)
+            self.addCleanup(page.deleteLater)
+            page.show()
+            page.refresh()
+            self._wait(lambda page=page: page.review is not None and not page._loading)
+            self.assertEqual(copy.exists(), stays)  # los equipos de pólizas no mueven nada
+            self.assertEqual([kind for _, kind in notices], [] if stays else ["warn"])
+            self.assertEqual("<b>Apartados:</b> 1 copia" in page.sources.text(), not stays)
+
     def test_settings_shares_for_consultation(self):
         from ui.pages.settings import SettingsPage
 
