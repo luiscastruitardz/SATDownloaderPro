@@ -30,7 +30,7 @@ retenido por sueldos y salarios. No incluye el ISR propio de la empresa ni el im
   para que sirva en las dos empresas; las «PTE PAGO» no se toman.
 - Declaración presentada en PDF: la del formato nuevo y la de una hoja (R14, ISR retenido).
 
-## Validar IVA (en «DIOT»)
+## Validar IVA (en «IVA»)
 
 Por mes y año, compara tres fuentes: lo declarado, los auxiliares de contabilidad y los XML con lo
 validado en la DIOT. Renglones: IVA trasladado, IVA acreditable, neto, IVA retenido, ISR 10% e ISR 1.25%.
@@ -45,7 +45,7 @@ validado en la DIOT. Renglones: IVA trasladado, IVA acreditable, neto, IVA reten
 - «Falta validar» quiere decir que hay facturas del mes sin decidir en la DIOT. Diferencias hasta $1 cuadran.
 - «Cuadra en suma»: el ISR 10% y el RESICO se declararon en un solo renglón.
 
-## Previo de IVA (en «DIOT»)
+## Previo de IVA (en «IVA»)
 
 Cuánto se pagaría si el mes cerrara en la fecha elegida. Contabilidad va atrás del banco, así que se suma:
 
@@ -91,6 +91,7 @@ Se ve en «Validar IVA», pestaña «RESICO por revisar» (facturas del mes en l
 - `ui/pages/taxes.py`: pantalla.
 - `reports/bank_book.py`: ubica el Excel de Bancos de cada empresa.
 - `reports/resico.py`: retención del 1.25% a personas físicas RESICO.
+- `ui/pages/vat.py`: sección «IVA» del menú, separada de «DIOT».
 - `reports/vat_check.py` y `ui/pages/vat_check.py`: «Validar IVA».
 - `reports/vat_preview.py` y `ui/pages/vat_preview.py`: «Previo de IVA».
 - Lo cargado se guarda en `Documentos\SATDownloaderPro\Impuestos\RFC\AAAA-MM`.

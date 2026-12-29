@@ -348,22 +348,14 @@ class DiotPage(QWidget):
         self.file = QLabel("")
         self.file.setObjectName("muted")
         self.file.setWordWrap(True)
-        self.check_vat = QPushButton("Validar IVA")
-        self.check_vat.setToolTip("IVA trasladado, acreditable y retenciones: lo declarado contra contabilidad, XML y DIOT.")
-        self.preview_vat = QPushButton("Previo de IVA")
-        self.preview_vat.setToolTip("Cuánto IVA se pagaría a una fecha, con lo que ya está en el banco aunque no tenga póliza.")
         self.load = QPushButton("Cargar facturas")
         self.load.setObjectName("primary")
         row.addWidget(self.month)
         row.addWidget(self.file, 1)
-        row.addWidget(self.preview_vat)
-        row.addWidget(self.check_vat)
         row.addWidget(self.load)
         card.body.addLayout(row)
         self._month_index = self.month.currentIndex()
         self.month.currentIndexChanged.connect(self._month_changed)
-        self.preview_vat.clicked.connect(self._preview_vat)
-        self.check_vat.clicked.connect(self._check_vat)
         self.load.clicked.connect(self._load)
         return card
 
@@ -467,6 +459,11 @@ class DiotPage(QWidget):
             return  # conservar la selección y lo que se esté escribiendo
         self.sheet, self._dirty = None, False
         self._show_rows()
+
+    def has_unsaved(self, month: str) -> bool:
+        """¿Hay decisiones de ese mes marcadas sin «Aplicar»?"""
+
+        return self._dirty and self.sheet is not None and (self.sheet.rfc, self.sheet.month) == (self.ctx.rfc, month)
 
     def _month_key(self) -> str:
         return self.month.currentData()
@@ -780,26 +777,6 @@ class DiotPage(QWidget):
             self._say(f"No se pudo leer el visor: {message}", theme.RED)
 
         run_in_background(work, done, failed)
-
-    def _check_vat(self) -> None:
-        """Validación de IVA del mes elegido; usa las facturas ya cargadas si son de ese mes."""
-
-        if not self.ctx.rfc or self._loading:
-            return
-        if self._dirty:
-            self._say("Hay cambios sin aplicar: presione Aplicar y después Validar IVA.", theme.AMBER)
-            return
-        from ui.pages.vat_check import VatCheckDialog  # usa este módulo
-
-        VatCheckDialog(self.ctx, self._month_key(), self.sheet, self.window).exec()
-
-    def _preview_vat(self) -> None:
-        """Previo de IVA a una fecha; no depende del mes elegido ni de lo cargado."""
-
-        if self.ctx.rfc:
-            from ui.pages.vat_preview import VatPreviewDialog  # usa este módulo
-
-            VatPreviewDialog(self.ctx, parent=self.window).exec()
 
     def _ask_visor(self, tried: str, problem: str) -> None:
         if tried:

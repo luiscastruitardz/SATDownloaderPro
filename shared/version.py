@@ -6,7 +6,8 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Información oficial de versión del sistema.
+    Información oficial de versión del sistema. La versión se cambia aquí;
+    el menú y «Configuración» la toman de este archivo.
 ===============================================================================
 """
 
@@ -20,8 +21,8 @@ class Version:
     """Información oficial del producto."""
 
     name: str = "SAT Downloader Pro"
-    version: str = "1.0.0"
-    build: str = "2026.08.04"
+    version: str = "1.1.0"
+    build: str = "2026.12.29"
     company: str = "CIGSA"
     author: str = "Luis Castruita"
     copyright: str = "© 2026 CIGSA"

@@ -42,6 +42,7 @@ from ui.pages.reports import ReportsPage
 from ui.pages.schedule import SchedulePage
 from ui.pages.settings import SettingsPage
 from ui.pages.taxes import TaxesPage
+from ui.pages.vat import VatPage
 from ui.pages.xml_files import XmlFilesPage
 from ui.widgets import Toast
 
@@ -52,6 +53,7 @@ SECTIONS = (
     ("xml", "XML Descargados", XmlFilesPage),
     ("report", "Reportes", ReportsPage),
     ("diot", "DIOT", DiotPage),
+    ("vat", "IVA", VatPage),
     ("taxes", "Impuestos", TaxesPage),
     ("clock", "Descarga automática", SchedulePage),
     ("company", "Empresas y e.firma", CompaniesPage),
@@ -126,7 +128,7 @@ class MainWindow(QMainWindow):
         bar.setFixedWidth(258)
         layout = QVBoxLayout(bar)
         layout.setContentsMargins(16, 22, 16, 16)
-        layout.setSpacing(6)
+        layout.setSpacing(4)  # con 11 secciones el menú cabe completo en la ventana más chica
 
         brand = QHBoxLayout()
         logo = QLabel()

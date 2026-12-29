@@ -85,6 +85,7 @@ ICONS = {
     "report": "",
     "diot": "\ue9d5",
     "taxes": "\ue8ef",
+    "vat": "\ue94c",
     "xml": "\ue8a5",
     "company": "",
     "clock": "",
@@ -221,7 +222,7 @@ QScrollArea, QScrollArea > QWidget > QWidget#page {{ background: {BG}; }}
 #sidebarLabel {{ color: #5F7690; font-size: 8pt; font-weight: 600; letter-spacing: 1px; }}
 #navButton {{
     background: transparent; color: {SIDEBAR_TEXT}; border: none;
-    text-align: left; padding: 10px 14px; border-radius: 10px; font-size: 10.5pt;
+    text-align: left; padding: 6px 14px; border-radius: 10px; font-size: 10.5pt;
 }}
 #navButton:hover {{ background: {INK_2}; color: white; }}
 #navButton:checked {{ background: {INK_ACTIVE}; color: white; font-weight: 600; }}
