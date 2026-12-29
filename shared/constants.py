@@ -35,7 +35,7 @@ class Constants:
     # INFORMACIÓN DEL SISTEMA
     # =========================================================================
 
-    APP_NAME: str = "SAT Downloader Pro"
+    APP_NAME: str = APP.name
 
     APP_VERSION: str = APP.version
 

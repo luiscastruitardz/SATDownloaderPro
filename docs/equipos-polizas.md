@@ -1,4 +1,4 @@
-# SAT Downloader Pro en los equipos de pólizas
+# Descarga XML SAT en los equipos de pólizas
 
 Quienes emiten pólizas bajan del portal del SAT los XML **recibidos de hoy** (o de
 los días que necesiten) a la carpeta compartida de GERENCIACIGSA, y después los
@@ -20,13 +20,13 @@ descarga y actualizar»**.
     python -m pip install pyinstaller
     python scripts/crear_instalador.py
 
-Deja `dist\Instalar SATDownloaderPro.exe`. Lleva las empresas guardadas en este
+Deja `dist\Instalar Descarga XML SAT.exe`. Lleva las empresas guardadas en este
 equipo (solo RFC y nombre; nunca e.firma ni CIEC) y la carpeta `\\GERENCIACIGSA`
 (otra con `--carpeta`).
 
 ## Instalar en cada equipo
 
-1. Con la sesión de Windows de la persona, ejecutar `Instalar SATDownloaderPro.exe`
+1. Con la sesión de Windows de la persona, ejecutar `Instalar Descarga XML SAT.exe`
    (no pide permisos de administrador). Se instala en
    `%LOCALAPPDATA%\Programs\SATDownloaderPro` con acceso directo en el escritorio.
 2. Abrir **Descarga masiva**, elegir cada empresa, escribir la CIEC, el captcha y

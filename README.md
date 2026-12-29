@@ -1,4 +1,7 @@
-# SATDownloaderPro
+# Descarga XML SAT
+
+Antes «SATDownloaderPro»: las carpetas de datos, el programa y este repositorio conservan ese nombre.
+
 Sistema profesional para descarga masiva de CFDI desde el SAT.
 
 ## Instalar

@@ -136,7 +136,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(logo)
         names = QVBoxLayout()
         names.setSpacing(0)
-        name = QLabel("SAT Downloader")
+        name = QLabel(Constants.APP_NAME)
         name.setObjectName("brandName")
         tag = QLabel("Equipo de pólizas" if self.ctx.profile.restricted else "Descarga masiva de CFDI")
         tag.setObjectName("brandTag")
