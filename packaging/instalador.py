@@ -6,7 +6,7 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Instalador para los equipos de pólizas («Instalar SATDownloaderPro.exe»).
+    Instalador para los equipos de pólizas («Instalar Descarga XML SAT.exe»).
     Lo arma scripts/crear_instalador.py; lleva dentro la app (app.zip) y el
     perfil del equipo (perfil.json).
 
@@ -28,7 +28,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-TITLE = "SAT Downloader Pro"
+TITLE = "Descarga XML SAT"
+OLD_TITLE = "SAT Downloader Pro"
+"""Nombre anterior: al actualizar se quita su acceso directo."""
 EXE = "SATDownloaderPro.exe"
 YES_NO, QUESTION, INFO, ERROR, YES = 0x4, 0x20, 0x40, 0x10, 6
 NO_WINDOW = 0x08000000
@@ -60,7 +62,9 @@ def shortcut(folder_kind: str, target: Path) -> None:
         f"$link.TargetPath = {exe};"
         f"$link.WorkingDirectory = {work};"
         f"$link.IconLocation = {quoted(str(target / EXE) + ',0')};"
-        "$link.Save()"
+        "$link.Save();"
+        f"$old = Join-Path $folder '{OLD_TITLE}.lnk';"
+        "if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old }"
     )
     subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -74,14 +78,14 @@ def main() -> int:
     target = programs / "SATDownloaderPro"
 
     answer = box(
-        "Se instalará SAT Downloader Pro para el equipo de pólizas, para este usuario de Windows, en:\n\n"
+        f"Se instalará {TITLE} para el equipo de pólizas, para este usuario de Windows, en:\n\n"
         f"{target}\n\nSi ya estaba instalada, se actualiza y se conserva la CIEC guardada.\n\n¿Continuar?",
         YES_NO | QUESTION,
     )
     if answer != YES:
         return 0
     if running():
-        box("SAT Downloader Pro está abierta. Ciérrela con el botón «Salir» y vuelva a ejecutar el instalador.", ERROR)
+        box(f"{TITLE} está abierta. Ciérrela con el botón «Salir» y vuelva a ejecutar el instalador.", ERROR)
         return 1
 
     staging = programs / "SATDownloaderPro.nuevo"
@@ -102,7 +106,7 @@ def main() -> int:
         return 1
 
     box(
-        "Listo. SAT Downloader Pro quedó instalada, con su acceso directo en el escritorio.\n\n"
+        f"Listo. {TITLE} quedó instalada, con su acceso directo en el escritorio.\n\n"
         "La primera vez, quien administra debe capturar la contraseña CIEC de cada empresa "
         "en «Descarga masiva».",
         INFO,

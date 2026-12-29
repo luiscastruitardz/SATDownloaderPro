@@ -1,4 +1,4 @@
-# SAT Downloader Pro — dependencias de la aplicación
+# Descarga XML SAT — dependencias de la aplicación
 # Instalar con: python -m pip install -r requirements.txt
 cryptography>=44
 lxml>=5.3

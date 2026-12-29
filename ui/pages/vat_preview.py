@@ -6,7 +6,7 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Ventana «Previo de IVA»: cuánto se pagaría si el mes cerrara en la fecha
+    «Previo de IVA», en la sección IVA: cuánto se pagaría si el mes cerrara en la fecha
     elegida. Suma a lo registrado en pólizas lo que ya se movió en el banco.
 
     En «Por cobrar» y «Por pagar» se marca lo que se espera cobrar o pagar
@@ -25,7 +25,6 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QObject, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -35,6 +34,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from core import xml_service
@@ -91,7 +91,7 @@ class _Mark(_Cell):
         return self.checkState().value > other.checkState().value
 
 
-class VatPreviewDialog(QDialog):
+class VatPreviewPanel(QWidget):
     def __init__(self, ctx, until: date | None = None, parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -101,15 +101,10 @@ class VatPreviewDialog(QDialog):
         self._loading = False
         self._steps = _Steps()
         self._steps.changed.connect(lambda text: self._say(text, theme.MUTED))
-        self.setWindowTitle(f"Previo de IVA · {self.rfc}")
-        self.resize(1240, 780)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        title = QLabel("Previo de IVA")
-        title.setObjectName("cardTitle")
-        layout.addWidget(title)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -121,16 +116,12 @@ class VatPreviewDialog(QDialog):
         self.run = QPushButton("Calcular")
         self.run.setObjectName("primary")
         self.export = QPushButton("Exportar Excel")
-        close = QPushButton("Cerrar")
         self.status = QLabel("")
         self.status.setWordWrap(True)
         for widget in (QLabel("Al día"), self.until, self.run):
             top.addWidget(widget)
         top.addWidget(self.status, 1)
-        for button in (self.export, close):
-            top.addWidget(button)
-        for button in (self.run, self.export, close):
-            button.setAutoDefault(False)
+        top.addWidget(self.export)
         layout.addLayout(top)
 
         self.books_label, self.summary, self.warning = QLabel(""), QLabel(""), QLabel("")
@@ -145,6 +136,7 @@ class VatPreviewDialog(QDialog):
         self.progress.hide()
         layout.addWidget(self.progress)
         self.tabs = QTabWidget()
+        self.tabs.setMinimumHeight(380)
         layout.addWidget(self.tabs, 1)
 
         self.until.dateChanged.connect(lambda _: self._date_changed())
@@ -152,10 +144,20 @@ class VatPreviewDialog(QDialog):
         self.until.entered.connect(self._calculate)
         self.run.clicked.connect(self._calculate)
         self.export.clicked.connect(self._export)
-        close.clicked.connect(self.accept)
         self._date_changed()
 
     # -- estado --------------------------------------------------------
+
+    def refresh(self) -> None:
+        """Otra empresa: se empieza de nuevo. La misma: se conserva lo calculado."""
+
+        self.until.setMaximumDate(QDate.currentDate())
+        if self.rfc != self.ctx.rfc:
+            self.rfc = self.ctx.rfc
+            self._say("", theme.MUTED)
+            self._date_changed()
+        else:
+            self.books_label.setText(bank_text(bank_file(self.ctx, f"{self.day():%Y-%m}")))
 
     def day(self) -> date:
         value = self.until.date()
@@ -172,7 +174,7 @@ class VatPreviewDialog(QDialog):
     # -- calcular ------------------------------------------------------
 
     def _calculate(self) -> None:
-        if self._loading:
+        if self._loading or not self.rfc:
             return
         until = self.day()
         book = bank_file(self.ctx, f"{until:%Y-%m}")
@@ -192,8 +194,8 @@ class VatPreviewDialog(QDialog):
 
         def done(value: vat_preview.Preview) -> None:
             finish()
-            if value.until != self.day():
-                self._say("Cambió la fecha: presione «Calcular».", theme.AMBER)
+            if (rfc, value.until) != (self.rfc, self.day()):
+                self._say("Cambió la empresa o la fecha: presione «Calcular».", theme.AMBER)
                 return
             self.result = value
             self.marked = vat_preview.load_marks(taxes_folder(rfc), f"{until:%Y-%m}")

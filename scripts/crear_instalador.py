@@ -6,7 +6,7 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Arma «dist\\Instalar SATDownloaderPro.exe» para los equipos de pólizas.
+    Arma «dist\\Instalar Descarga XML SAT.exe» para los equipos de pólizas.
 
     Uso:  python scripts/crear_instalador.py [--carpeta \\\\GERENCIACIGSA]
 
@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-INSTALLER_NAME = "Instalar SATDownloaderPro"
+INSTALLER_NAME = "Instalar Descarga XML SAT"
 
 
 def make_icon(path: Path) -> None:

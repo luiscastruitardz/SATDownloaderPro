@@ -24,6 +24,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from core.workspace import Workspace
+    from shared.constants import Constants
     from ui import theme
     from ui.context import AppContext
     from ui.main_window import MainWindow
@@ -35,7 +36,7 @@ def main() -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SATDownloaderPro.App")
 
     app = QApplication(sys.argv)
-    app.setApplicationName("SAT Downloader Pro")
+    app.setApplicationName(Constants.APP_NAME)
     app.setStyle("Fusion")
     app.setFont(theme.ui_font(10))
     app.setStyleSheet(theme.STYLESHEET)

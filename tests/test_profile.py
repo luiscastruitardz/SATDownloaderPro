@@ -123,6 +123,25 @@ class NetworkFolderTests(unittest.TestCase):
                     ctx.shutdown()
 
 
+class NameTests(unittest.TestCase):
+    def test_installer_and_app_share_the_name(self):
+        import runpy
+
+        from shared.constants import Constants
+
+        installer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging" / "instalador.py"))
+        self.assertEqual(installer["TITLE"], Constants.APP_NAME)
+
+    def test_saved_data_stays_where_it_was(self):
+        """El nombre visible cambió; las carpetas y la clave de las e.firmas no."""
+
+        from sat import credential_store
+        from ui.pages.diot import diot_folder
+
+        self.assertEqual(diot_folder("AAA").parts[-3:], ("SATDownloaderPro", "DIOT", "AAA"))
+        self.assertEqual(credential_store._ENTROPY, b"SATDownloaderPro/e.firma/v1")
+
+
 class SectionsTests(unittest.TestCase):
     def test_restricted_menu(self):
         from PySide6.QtWidgets import QApplication

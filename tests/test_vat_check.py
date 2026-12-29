@@ -223,7 +223,7 @@ class VatCheckTests(unittest.TestCase):
                 mock.patch.object(page.xml_review, "of_worksheet"), \
                 mock.patch.object(page.xml_review, "warning", return_value="2 factura(s) por corregir"), \
                 mock.patch.object(page.os, "startfile", create=True) as opened:
-            dialog = page.VatCheckDialog(ctx, MONTH)
+            dialog = page.VatCheckPanel(ctx, MONTH)
             self.assertEqual((dialog.month.currentText(), dialog.year.currentText(), dialog.mode.currentText()),
                              ("Noviembre", "2026", page.BEFORE))
             self.assertIn("BANCOS 2026 PRUEBA.xlsx", dialog.books_label.text())

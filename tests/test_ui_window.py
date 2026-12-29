@@ -289,6 +289,51 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(window.stack.currentIndex(), len(SECTIONS) - 1)
         window.close()
 
+    def test_vat_has_its_own_section(self):
+        from types import SimpleNamespace
+
+        from PySide6.QtWidgets import QPushButton
+
+        from ui.main_window import SECTIONS, MainWindow
+
+        names = [name for _, name, _ in SECTIONS]
+        self.assertEqual(names[names.index("DIOT") + 1], "IVA")
+        window = MainWindow(self._context())
+        diot, vat = window.pages[names.index("DIOT")], window.pages[names.index("IVA")]
+        self.assertFalse([button.text() for button in diot.findChildren(QPushButton) if "IVA" in button.text()])
+        self.assertEqual([button.text() for button in vat.options.buttons()], ["Previo de IVA", "Validar IVA"])
+        self.assertIs(vat.stack.currentWidget(), vat.preview)
+        vat.options.button(1).click()
+        self.assertIs(vat.stack.currentWidget(), vat.check)
+
+        # Validar usa lo aplicado en la DIOT: con cambios sin aplicar en ese mes, avisa y no valida.
+        month, vat.check.rfc = vat.check.month_key(), window.ctx.rfc or "AAA010101AAA"
+        window.ctx.rfc = vat.check.rfc
+        diot.sheet, diot._dirty = SimpleNamespace(rfc=vat.check.rfc, month=month), True
+        vat.check._validate()
+        self.assertIn("sin aplicar", vat.check.status.text())
+        self.assertFalse(vat.check._loading)
+        diot.sheet = SimpleNamespace(rfc=vat.check.rfc, month="2020-01")
+        self.assertEqual(vat._diot_pending(month), "")
+
+        # Otra empresa: se olvida lo calculado; la misma lo conserva.
+        kept = SimpleNamespace()
+        vat.check.source = kept
+        vat.check.refresh()
+        self.assertIs(vat.check.source, kept)
+        window.ctx.rfc = "BBB010101BBB"
+        vat.refresh()
+        self.assertEqual((vat.check.source, vat.check.rfc, vat.preview.rfc), (None, "BBB010101BBB", "BBB010101BBB"))
+        diot._dirty = False
+
+        # El menú cabe completo en la ventana más chica.
+        window.resize(window.minimumSize())
+        window.show()
+        self.app.processEvents()
+        for button in window.nav.buttons():
+            self.assertGreaterEqual(button.height(), button.sizeHint().height(), button.text())
+        window.close()
+
     # -- XML Descargados -----------------------------------------------
 
     def _wait(self, ready, seconds=15):

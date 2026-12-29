@@ -256,7 +256,7 @@ class PreviewTests(unittest.TestCase):
         with mock.patch.object(page, "bank_file", lambda ctx, month: book), mock.patch.object(page, "taxes_folder", lambda rfc: folder), \
                 mock.patch.object(page.xml_service, "cache", lambda workspace: xml_review.Cache(self.base / "v.db")), \
                 mock.patch.object(page.os, "startfile", create=True) as opened:
-            dialog = page.VatPreviewDialog(ctx, UNTIL)
+            dialog = page.VatPreviewPanel(ctx, UNTIL)
             self.assertFalse(dialog.export.isEnabled())
             dialog._calculate()
             limit = time.monotonic() + 20

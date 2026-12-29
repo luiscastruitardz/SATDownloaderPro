@@ -6,7 +6,7 @@ Versión    : 1.0.0
 Autor      : Luis Castruita
 
 Descripción:
-    Ventana «Validar IVA» de la DIOT. Por mes y año compara lo declarado
+    «Validar IVA», en la sección IVA. Por mes y año compara lo declarado
     contra los auxiliares de contabilidad (hojas IVA Acre, IVA Tras y Ret del
     Excel de Bancos), los XML y la DIOT.
 
@@ -20,7 +20,8 @@ Descripción:
 from __future__ import annotations
 
 import os
-from datetime import date
+from collections.abc import Callable
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -29,7 +30,6 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -60,39 +60,33 @@ COLORS = {
 }
 
 
-class VatCheckDialog(QDialog):
-    def __init__(self, ctx, month: str, sheet: diot.Worksheet | None = None, parent=None) -> None:
+class VatCheckPanel(QWidget):
+    def __init__(self, ctx, month: str = "", blocked: Callable[[str], str] = lambda _: "", parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.rfc = ctx.rfc
-        self.sheet = sheet
-        """Las facturas que ya cargó la DIOT; sirven si son del mismo mes."""
+        self._blocked = blocked
+        """Por qué no se puede validar ese mes todavía."""
+        self._seen: tax_return.TaxReturn | None = None
+        month = month or f"{date.today().replace(day=1) - timedelta(days=1):%Y-%m}"  # el mes anterior es el que se presenta
         self.source: taxes.Taxes | None = None
         self.found: dict[str, list[taxes.Mismatch]] = {}
         self.resico: list[resico.Row] = []
         self.xml_warning = ""
         self.result: vat_check.Check | None = None
         self._loading = False
-        self.setWindowTitle(f"Validar IVA · {self.rfc}")
-        self.resize(1240, 780)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        title = QLabel("Validar IVA")
-        title.setObjectName("cardTitle")
-        layout.addWidget(title)
 
         top = QHBoxLayout()
         top.setSpacing(8)
         self.month, self.year, self.mode = QComboBox(), QComboBox(), QComboBox()
         for number, name in enumerate(diot.MONTHS, start=1):
             self.month.addItem(name.capitalize(), number)
-        years = {*logic.coverage_years(ctx.workspace.cfdi_folder, self.rfc, date.today()), int(month[:4])}
-        for year in sorted(years, reverse=True):
-            self.year.addItem(str(year), year)
+        self._fill_years(int(month[:4]))
         self.month.setCurrentIndex(int(month[5:]) - 1)
-        self.year.setCurrentIndex(self.year.findData(int(month[:4])))
         self.mode.addItems((PRESENTED, BEFORE))
         self.pick_return = QPushButton("Cargar declaración (PDF)…")
         self.pick_return.setToolTip("PDF de la declaración, normal o complementaria; no el acuse. Puede elegir varios.")
@@ -142,12 +136,8 @@ class VatCheckDialog(QDialog):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.export = QPushButton("Exportar Excel")
-        close = QPushButton("Cerrar")
-        for button in (self.run, self.pick_return, self.export, close):
-            button.setAutoDefault(False)  # Enter confirma el importe escrito, no un botón
         actions.addWidget(self.status, 1)
         actions.addWidget(self.export)
-        actions.addWidget(close)
         layout.addLayout(actions)
 
         self.month.currentIndexChanged.connect(lambda _: self._changed())
@@ -157,10 +147,30 @@ class VatCheckDialog(QDialog):
         self.run.clicked.connect(self._validate)
         self.table.itemChanged.connect(self._typed)
         self.export.clicked.connect(self._export)
-        close.clicked.connect(self.accept)
         self._changed()
 
     # -- estado --------------------------------------------------------
+
+    def _fill_years(self, chosen: int) -> None:
+        years = {*logic.coverage_years(self.ctx.workspace.cfdi_folder, self.rfc, date.today()), chosen} if self.rfc else {chosen}
+        self.year.blockSignals(True)
+        self.year.clear()
+        for year in sorted(years, reverse=True):
+            self.year.addItem(str(year), year)
+        self.year.setCurrentIndex(self.year.findData(chosen))
+        self.year.blockSignals(False)
+
+    def refresh(self) -> None:
+        """Otra empresa: se empieza de nuevo. La misma: se conserva lo calculado."""
+
+        if self.rfc != self.ctx.rfc:
+            self.rfc = self.ctx.rfc
+            self._fill_years(self.year.currentData())
+            self._changed()
+        elif self._presented() != self._seen:
+            self._compare()  # se cargó la declaración en otra sección
+        else:
+            self.books_label.setText(bank_text(bank_file(self.ctx, self.month_key())))
 
     def month_key(self) -> str:
         return f"{self.year.currentData():04d}-{self.month.currentData():02d}"
@@ -188,26 +198,28 @@ class VatCheckDialog(QDialog):
     # -- leer ----------------------------------------------------------
 
     def _validate(self) -> None:
-        month = self.month_key()
-        if self._loading:
+        month, rfc = self.month_key(), self.rfc
+        if self._loading or not rfc:
+            return
+        if reason := self._blocked(month):
+            self._say(reason, theme.AMBER)
             return
         if month > f"{date.today():%Y-%m}":
             self._say(f"{diot.month_label(month).capitalize()} todavía no llega.", theme.AMBER)
             return
         book = bank_file(self.ctx, month)
         books = [book] if book and tax_sources.has_bank_ledger(book) else []
-        company = next((item.name for item in self.ctx.companies() if item.rfc == self.rfc), "")
-        sheet = self.sheet if self.sheet is not None and (self.sheet.rfc, self.sheet.month) == (self.rfc, month) else None
-        base, folder = self.ctx.workspace.cfdi_folder, diot_folder(self.rfc)
+        company = next((item.name for item in self.ctx.companies() if item.rfc == rfc), "")
+        base, folder = self.ctx.workspace.cfdi_folder, diot_folder(rfc)
         self._loading = True
         self.run.setEnabled(False)
         self.progress.show()
         self._say("Leyendo XML, DIOT y auxiliares… En Comedores puede tardar alrededor de un minuto.", theme.MUTED)
 
         def work():
-            source = vat_check.prepare(base, self.rfc, month, book or None, folder, books, company, sheet)
+            source = vat_check.prepare(base, rfc, month, book or None, folder, books, company)
             try:
-                review = xml_service.review(self.ctx.workspace, self.rfc, xml_review.RECEIVED, int(month[:4]))
+                review = xml_service.review(self.ctx.workspace, rfc, xml_review.RECEIVED, int(month[:4]))
                 warning = xml_review.warning(xml_review.of_worksheet(review, source.sheet))
             except Exception as error:  # noqa: BLE001 - la comparación sigue sirviendo sin este aviso
                 warning = f"No se pudieron validar los XML del mes: {error}"
@@ -220,8 +232,8 @@ class VatCheckDialog(QDialog):
 
         def done(value) -> None:
             finish()
-            if month != self.month_key():
-                self._say("Cambió el mes: presione «Validar».", theme.AMBER)
+            if (rfc, month) != (self.rfc, self.month_key()):
+                self._say("Cambió la empresa o el mes: presione «Validar».", theme.AMBER)
                 return
             self.source, self.found, self.resico, self.xml_warning = value
             self._say("Listo.", theme.GREEN)
@@ -236,7 +248,7 @@ class VatCheckDialog(QDialog):
     # -- comparar ------------------------------------------------------
 
     def _compare(self) -> None:
-        presented = self._presented()
+        presented = self._seen = self._presented()
         before = self.mode.currentText() == BEFORE
         self.books_label.setText(bank_text(bank_file(self.ctx, self.month_key())))
         if presented is None:

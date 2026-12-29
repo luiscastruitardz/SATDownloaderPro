@@ -21,6 +21,9 @@ Responsabilidades:
 
 from __future__ import annotations
 
+from shared.version import APP
+
+
 class Constants:
     """
     Constantes globales de SATDownloaderPro.
@@ -32,9 +35,9 @@ class Constants:
     # INFORMACIÓN DEL SISTEMA
     # =========================================================================
 
-    APP_NAME: str = "SAT Downloader Pro"
+    APP_NAME: str = APP.name
 
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = APP.version
 
     COMPANY: str = "CIGSA"
 
