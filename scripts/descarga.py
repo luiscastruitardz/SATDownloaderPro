@@ -57,7 +57,7 @@ from sat.sat_gateway import SatAuthenticationError, SatGateway  # noqa: E402
 from sat.soap_client import SatServiceError  # noqa: E402
 from sat.xml_organizer import XmlOrganizer  # noqa: E402
 from shared.paths import Paths  # noqa: E402
-from core import scheduled_task, xml_service  # noqa: E402
+from core import consultation, scheduled_task, xml_service  # noqa: E402
 from core.workspace import BusyError, Workspace  # noqa: E402
 
 DEFAULT_FOLDER = Paths.DOWNLOADS / "DescargaMasiva"
@@ -610,6 +610,18 @@ def _scheduled_run(today: date) -> None:
                 )
             for rfc in runs:
                 _validate(rfc, since)
+            _publish()
+
+
+def _publish() -> None:
+    """Actualiza lo que consultan los equipos de pólizas, si se comparte."""
+
+    try:
+        problems = consultation.publish(_workspace())
+    except Exception as error:  # noqa: BLE001 - se anota en la bitácora
+        problems = [str(error)]
+    for problem in problems:
+        print(f"Consulta de pólizas, no se copió {problem}")
 
 
 def _validate(rfc: str, since: float) -> None:

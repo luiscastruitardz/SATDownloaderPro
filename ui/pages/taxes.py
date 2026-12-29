@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core import consultation
+from core.network_folder import why_not_ready
 from reports import diot, tax_return, tax_sources, taxes
 from ui import theme
 from ui.pages.diot import _item, _table, bank_file, diot_folder, money, month_options
@@ -141,6 +143,7 @@ class TaxesPage(QWidget):
         self.clear_books.clicked.connect(lambda: self._remember("auxiliares", None))
         self.pick_return.clicked.connect(self._choose_returns)
         self.clear_return.clicked.connect(self._remove_returns)
+        self.pick_return.setVisible(not consultation.only_reads(self.ctx))
         return card
 
     def _work_card(self) -> Card:
@@ -234,7 +237,7 @@ class TaxesPage(QWidget):
         return self._saved("visor_nominas", "") or default_view(self.ctx.rfc, self._month_key())
 
     def _returns(self) -> list[tax_return.TaxReturn]:
-        return tax_return.load_returns(taxes_folder(self.ctx.rfc), self._month_key()) if self.ctx.rfc else []
+        return tax_return.load_returns(consultation.saved(self.ctx, taxes_folder(self.ctx.rfc)), self._month_key()) if self.ctx.rfc else []
 
     def _show(self) -> None:
         ready = bool(self.ctx.rfc)
@@ -250,7 +253,7 @@ class TaxesPage(QWidget):
             self.view_label.setText(f"No se encontró: {view}" if view else "Sin visor: el ISR por sueldos sale solo de los XML.")
         self.clear_books.setVisible(bool(books))
         self.books_label.setText(", ".join(Path(name).name for name in books) or "Sin auxiliares: no se compara contra contabilidad.")
-        self.clear_return.setVisible(bool(returns))
+        self.clear_return.setVisible(bool(returns) and not consultation.only_reads(self.ctx))
         self.return_label.setText(" · ".join(
             f"{item.file} ({item.kind.lower()}, {item.presented[8:10]}/{item.presented[5:7]}/{item.presented[:4]})" for item in returns
         ) or "Sin declaración cargada en este mes.")
@@ -364,8 +367,12 @@ class TaxesPage(QWidget):
         rfc, month = self.ctx.rfc, self._month_key()
         if not rfc or self._loading:
             return
+        if problem := why_not_ready(self.ctx):
+            self._say(problem, theme.AMBER)
+            return
         payments_file = bank_file(self.ctx, month)
         base, view, books = self.ctx.workspace.cfdi_folder, self._view_file(), self._saved("auxiliares", [])
+        decisions = consultation.saved(self.ctx, diot_folder(rfc))
         self._loading = True
         self.calculate.setEnabled(False)
         self.progress.show()
@@ -391,7 +398,7 @@ class TaxesPage(QWidget):
             self._say(f"No se pudo calcular: {message}", theme.RED)
 
         run_in_background(
-            lambda: taxes.prepare(base, rfc, month, payments_file or None, diot_folder(rfc), view or None, books), done, failed)
+            lambda: taxes.prepare(base, rfc, month, payments_file or None, decisions, view or None, books), done, failed)
 
     def _export(self) -> None:
         result, presented = self.taxes, tax_return.merged(self._returns())

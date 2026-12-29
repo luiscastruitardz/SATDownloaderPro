@@ -37,7 +37,7 @@ from openpyxl import Workbook
 
 from reports import diot, diot_visor, tax_sources, taxes, xml_review
 from reports.diot import MONEY, ZERO
-from reports.missing_xml import saved_metadata
+from reports.missing_xml import metadata_folder, saved_metadata
 from reports.tax_sources import _day, _sheets, amount, plain
 from reports.taxes import BOLD, _previous
 
@@ -834,8 +834,10 @@ def prepare(base: Path | str, rfc: str, until: date, bank_file: Path | str, comp
     for side in ("Recibidos", "Emitidos"):
         progress(f"Leyendo los XML {side.lower()}…")
         files = xml_review.read_folder(base / side / rfc, rfc, years, cache, side == "Emitidos", progress)
-        xmls[side] = list({xml.uuid: xml for _, xml, _ in files if xml.uuid and not xml.problem}.values())
-        _, metadata = saved_metadata(base / f"{side}Metadata" / rfc)
+        # Un emitido guardado por error en Recibidos no es una factura por pagar, ni al revés.
+        xmls[side] = list({xml.uuid: xml for _, xml, _ in files if xml.uuid and not xml.problem
+                           and (xml.receiver if side == "Recibidos" else xml.issuer) == rfc}.values())
+        _, metadata = saved_metadata(metadata_folder(base, side, rfc))
         cancelled[side] = {uuid for uuid, row in metadata.items() if str(row.get("Estatus", "")).strip() == "0"}
         cancelled[side] |= {xml.uuid for _, xml, _ in files if xml.cancelled_notice}
     progress("Cruzando el banco con las facturas…")

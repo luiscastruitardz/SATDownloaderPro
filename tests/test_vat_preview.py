@@ -211,6 +211,15 @@ class PreviewTests(unittest.TestCase):
         self.assertIn(("CL1", 80), [(one.reference, one.vat) for one in result.collected])
         self.assertEqual(result.public_vat, 24)  # el depósito del complemento no se suma otra vez
 
+    def test_ignores_xml_saved_in_the_wrong_folder(self):
+        before = self.prepare()
+        self.write("Recibidos", U[1], issued(folio(invoice(U[1], CLIENT, "2026-11-06"), "CL1")))
+        self.write("Emitidos", U[8], folio(invoice(U[8], "CAHC721020H90", "2026-11-05"), "B8"))
+        after = self.prepare()
+        self.assertEqual([one.folio for one in after.payable], [one.folio for one in before.payable])
+        self.assertEqual([one.folio for one in after.receivable], [one.folio for one in before.receivable])
+        self.assertEqual(after.net, before.net)
+
     def test_global_invoice_replaces_the_estimate(self):
         self.issued[-1] = control(29, datetime(2026, 11, 20), "PUBLICO EN GENERAL", 174, 24, rfc="XAXX010101000")
         result = self.prepare()

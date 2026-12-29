@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from core import scheduled_task
 from models.enums import SatRequestState
 from reports import missing_xml
+from reports.missing_xml import DIRECTIONS, metadata_folder
 from ui import logic, theme
 from ui.widgets import Card, KpiCard, PageHeader, run_in_background
 
@@ -351,7 +352,7 @@ class DashboardPage(QWidget):
         # pólizas que solo ve la carpeta de XML) no se muestran los renglones.
         try:
             has_metadata = bool(rfc) and any(
-                (base / folder / rfc).is_dir() for folder in ("RecibidosMetadata", "EmitidosMetadata")
+                metadata_folder(base, side, rfc).is_dir() for side in DIRECTIONS
             )
         except OSError:
             has_metadata = False

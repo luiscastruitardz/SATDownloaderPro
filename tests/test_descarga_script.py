@@ -81,7 +81,7 @@ class TestDescargaScript(unittest.TestCase):
             mock.patch.object(Constants, "CHECK_INTERVALS_MINUTES", (0,)),
             mock.patch.object(self.script.clock, "sleep"),
             # La validación no debe tocar los Documentos del usuario ni bajar las listas del SAT.
-            mock.patch("core.xml_service.documents", return_value=self.folder / "Documentos"),
+            mock.patch("core.consultation.documents", return_value=self.folder / "Documentos"),
             mock.patch("reports.efos_69b.requests.get", side_effect=requests.ConnectionError),
         ]
         for patch in patches:

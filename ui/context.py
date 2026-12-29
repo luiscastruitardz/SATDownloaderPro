@@ -15,11 +15,12 @@ Descripción:
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, Signal
 
 from core.network_folder import access_problem
-from core import xml_service
+from core import consultation, xml_service
 from core.workspace import Workspace
 from ui.widgets import run_in_background
 from ui.worker import DownloadWorker
@@ -36,6 +37,8 @@ class AppContext(QObject):
     folder_checked = Signal()
     xml_validated = Signal(str)
     """Empresa con XML recién validados."""
+    published = Signal()
+    """Se revisó lo que consultan los equipos de pólizas."""
 
     # Hacia el trabajador (se entregan en su hilo).
     _submit = Signal(str, object)
@@ -57,6 +60,9 @@ class AppContext(QObject):
         self.folder_problem: str | None = None if self.profile.restricted else ""
         """Carpeta de red: None sin revisar, vacío si está bien, o el motivo por el que no se puede usar."""
         self._checking_folder = False
+        self.published_at: datetime | None = None
+        self.publish_problems: list[str] = []
+        self._publishing = False
 
         self._thread = QThread()
         self._thread.setObjectName("sat-worker")
@@ -78,9 +84,11 @@ class AppContext(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(60_000)
         self._timer.timeout.connect(self.process_due)
+        self._timer.timeout.connect(self.publish)
         if auto_process:
             self._timer.start()
             QTimer.singleShot(1500, self.process_due)
+            QTimer.singleShot(3000, self.publish)
 
     # -- empresa ----------------------------------------------------------
 
@@ -146,11 +154,12 @@ class AppContext(QObject):
 
     def validate_new(self, rfc: str, since: float, report: Callable[[str], None] | None = None) -> None:
         """
-        Valida los XML recibidos desde esa hora y avisa el resultado. Los
-        equipos de pólizas no tienen con qué: ni Bancos ni metadata.
+        Valida los XML recibidos desde esa hora y avisa el resultado. En los
+        equipos de pólizas solo se actualiza «XML Descargados», sin avisos.
         """
 
         if self.profile.restricted:
+            self.xml_validated.emit(rfc)
             return
         report = report or (lambda _: None)
         self.status.emit("Validando los XML nuevos…")
@@ -170,6 +179,20 @@ class AppContext(QObject):
             self.notice.emit(text, "error")
 
         run_in_background(lambda: xml_service.news(self.workspace, rfc, since, self.status.emit), done, failed)
+
+    def publish(self) -> None:
+        """Copia en segundo plano lo que cambió, para los equipos de pólizas."""
+
+        if self._publishing or not consultation.active(self.workspace):
+            return
+        self._publishing = True
+
+        def done(problems: list[str]) -> None:
+            self._publishing = False
+            self.published_at, self.publish_problems = datetime.now(), problems
+            self.published.emit()
+
+        run_in_background(lambda: consultation.publish(self.workspace), done, lambda message: done([message]))
 
     def shutdown(self) -> None:
         if not self._thread.isRunning():

@@ -61,8 +61,8 @@ SECTIONS = (
 )
 
 
-# Equipos de pólizas (perfil restringido): bajar recibidos y ver reportes.
-RESTRICTED_PAGES = (DashboardPage, PortalPage, ReportsPage)
+# Equipos de pólizas (perfil restringido): sin e.firma, WebService ni configuración.
+RESTRICTED_PAGES = (DashboardPage, PortalPage, XmlFilesPage, ReportsPage, DiotPage, VatPage, TaxesPage)
 
 
 def sections_for(profile) -> tuple:

@@ -35,7 +35,7 @@ from openpyxl.styles import Font, PatternFill
 
 from reports import diot, tax_sources
 from reports.diot import CREDIT, MONEY, ZERO, Cfdi, Entry, Worksheet, _local, month_label
-from reports.missing_xml import saved_metadata
+from reports.missing_xml import metadata_folder, saved_metadata
 from reports.tax_return import TaxReturn
 from reports.tax_sources import Ledger, Movement, PayrollView
 
@@ -674,7 +674,7 @@ def prepare(
     base, rfc = Path(base), rfc.upper()
     sheet = sheet or diot.prepare(base, rfc, month, payments_file, diot_folder)
     cfdis, receipts = collect_issued(base / "Emitidos" / rfc, rfc, month, back=back)
-    _, metadata = saved_metadata(base / "EmitidosMetadata" / rfc)
+    _, metadata = saved_metadata(metadata_folder(base, "Emitidos", rfc))
     problems: list[str] = []
     view = ledger = None
     if view_file:

@@ -43,7 +43,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import xml_service
+from core import consultation, xml_service
+from core.network_folder import why_not_ready
 from reports import diot, resico, tax_return, tax_sources, taxes, vat_check, xml_review
 from ui import logic, theme
 from ui.pages.diot import _item, _table, bank_file, bank_text, diot_folder, money
@@ -68,11 +69,14 @@ class VatCheckPanel(QWidget):
         self._blocked = blocked
         """Por qué no se puede validar ese mes todavía."""
         self._seen: tax_return.TaxReturn | None = None
+        self._years_of = ""
+        """Empresa de la que ya se leyeron los años con XML."""
         month = month or f"{date.today().replace(day=1) - timedelta(days=1):%Y-%m}"  # el mes anterior es el que se presenta
         self.source: taxes.Taxes | None = None
         self.found: dict[str, list[taxes.Mismatch]] = {}
         self.resico: list[resico.Row] = []
         self.xml_warning = ""
+        self.only_reads = consultation.only_reads(ctx)
         self.result: vat_check.Check | None = None
         self._loading = False
 
@@ -90,6 +94,7 @@ class VatCheckPanel(QWidget):
         self.mode.addItems((PRESENTED, BEFORE))
         self.pick_return = QPushButton("Cargar declaración (PDF)…")
         self.pick_return.setToolTip("PDF de la declaración, normal o complementaria; no el acuse. Puede elegir varios.")
+        self.pick_return.setVisible(not self.only_reads)
         self.run = QPushButton("Validar")
         self.run.setObjectName("primary")
         for widget in (QLabel("Mes"), self.month, QLabel("Año"), self.year, self.mode, self.pick_return):
@@ -152,7 +157,10 @@ class VatCheckPanel(QWidget):
     # -- estado --------------------------------------------------------
 
     def _fill_years(self, chosen: int) -> None:
-        years = {*logic.coverage_years(self.ctx.workspace.cfdi_folder, self.rfc, date.today()), chosen} if self.rfc else {chosen}
+        years = {chosen, date.today().year}
+        if self.rfc and not why_not_ready(self.ctx):
+            years.update(logic.coverage_years(self.ctx.workspace.cfdi_folder, self.rfc, date.today()))
+            self._years_of = self.rfc
         self.year.blockSignals(True)
         self.year.clear()
         for year in sorted(years, reverse=True):
@@ -167,7 +175,10 @@ class VatCheckPanel(QWidget):
             self.rfc = self.ctx.rfc
             self._fill_years(self.year.currentData())
             self._changed()
-        elif self._presented() != self._seen:
+            return
+        if self.rfc != self._years_of:
+            self._fill_years(self.year.currentData())  # ya se pudo entrar a la carpeta de red
+        if self._presented() != self._seen:
             self._compare()  # se cargó la declaración en otra sección
         else:
             self.books_label.setText(bank_text(bank_file(self.ctx, self.month_key())))
@@ -176,7 +187,9 @@ class VatCheckPanel(QWidget):
         return f"{self.year.currentData():04d}-{self.month.currentData():02d}"
 
     def _folder(self) -> Path:
-        return taxes_folder(self.rfc)
+        """De dónde se lee la declaración y lo que se va a declarar."""
+
+        return consultation.saved(self.ctx, taxes_folder(self.rfc))
 
     def _presented(self) -> tax_return.TaxReturn | None:
         return tax_return.merged(tax_return.load_returns(self._folder(), self.month_key()))
@@ -201,7 +214,7 @@ class VatCheckPanel(QWidget):
         month, rfc = self.month_key(), self.rfc
         if self._loading or not rfc:
             return
-        if reason := self._blocked(month):
+        if reason := why_not_ready(self.ctx) or self._blocked(month):
             self._say(reason, theme.AMBER)
             return
         if month > f"{date.today():%Y-%m}":
@@ -210,7 +223,7 @@ class VatCheckPanel(QWidget):
         book = bank_file(self.ctx, month)
         books = [book] if book and tax_sources.has_bank_ledger(book) else []
         company = next((item.name for item in self.ctx.companies() if item.rfc == rfc), "")
-        base, folder = self.ctx.workspace.cfdi_folder, diot_folder(rfc)
+        base, folder = self.ctx.workspace.cfdi_folder, consultation.saved(self.ctx, diot_folder(rfc))
         self._loading = True
         self.run.setEnabled(False)
         self.progress.show()
@@ -291,7 +304,7 @@ class VatCheckPanel(QWidget):
             review = sum(1 for row in result.rows if row.state not in (vat_check.MATCHES, vat_check.TOGETHER))
             text = f"{review} renglón(es) por revisar y {len(result.pending)} aviso(s) en «Qué falta»."
             color = theme.AMBER
-        hint = " Escriba en «Por declarar» los importes que va a capturar en el SAT." if before else ""
+        hint = " Escriba en «Por declarar» los importes que va a capturar en el SAT." if before and not self.only_reads else ""
         self.summary.setText(f"<b>{month}</b> · <span style='color:{color}'>{text}</span>{hint}")
         self.notes.setText("\n\n".join(f"• {note}" for note in result.notes) or "Sin diferencias que explicar.")
         self.pending.setText("\n\n".join(f"• {note}" for note in result.pending) or "Nada pendiente.")
@@ -305,7 +318,7 @@ class VatCheckPanel(QWidget):
         for column, value in enumerate(values):
             number = isinstance(value, Decimal)
             item = _item(money(value) if number else str(value or ""), number)
-            if column == AMOUNT and before and row.key in vat_check.TYPED:
+            if column == AMOUNT and before and not self.only_reads and row.key in vat_check.TYPED:
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                 item.setBackground(QBrush(QColor(theme.AMBER_SOFT)))
                 item.setToolTip("Escriba el importe que va a declarar.")
@@ -402,7 +415,7 @@ class VatCheckPanel(QWidget):
         if self.result is None or self.source is None:
             return
         kind = "presentada" if self.result.presented else "antes de presentar"
-        output = self._folder() / self.result.month / f"Validar IVA {self.rfc} {self.result.month} {kind}.xlsx"
+        output = taxes_folder(self.rfc) / self.result.month / f"Validar IVA {self.rfc} {self.result.month} {kind}.xlsx"
         try:
             vat_check.write_excel(self.result, self.source, output)
         except OSError as error:

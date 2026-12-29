@@ -47,7 +47,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import xml_service
+from core import consultation, xml_service
+from core.network_folder import why_not_ready
 from reports import xml_review, xml_rules
 from reports.tax_sources import plain
 from reports.xml_review import ISSUED, RECEIVED, Review, Row
@@ -58,6 +59,7 @@ from ui.widgets import Card, PageHeader, run_in_background
 
 ALL = "Todos"
 WITH_POLICY = "Con póliza"
+PAYROLL = "N"
 FILTER_ROOM = 50
 """Orillas y flecha de cada filtro."""
 COMPARED_LINES = 6
@@ -191,6 +193,13 @@ class AcceptDialog(QDialog):
         layout.addWidget(buttons)
 
 
+def _labelled(note: str) -> str:
+    """«Bancos: …» con el nombre del dato en negritas."""
+
+    name, _, text = note.partition(": ")
+    return f"<b>{escape(name)}:</b> {escape(text)}"
+
+
 class XmlFilesPage(QWidget):
     def __init__(self, ctx, window) -> None:
         super().__init__()
@@ -298,6 +307,8 @@ class XmlFilesPage(QWidget):
             box.addItem(first, "")
             for value in values:
                 box.addItem(value, value)
+        if self.ctx.profile.restricted:
+            self.kind.removeItem(self.kind.findData(xml_review.KINDS[PAYROLL]))
         self.rule.addItem("Qué está mal", "")
         self.rule.view().setMinimumWidth(270)  # la lista abierta muestra los nombres completos
         self.rule.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -323,6 +334,8 @@ class XmlFilesPage(QWidget):
         self.accept_rows.clicked.connect(self._accept)
         self.undo.clicked.connect(self._undo)
         self.open_file.clicked.connect(self._open_file)
+        for button in (self.accept_rows, self.undo):
+            button.setVisible(not consultation.only_reads(self.ctx))  # solo el administrador autoriza
         for button in (self.accept_rows, self.undo, self.open_file):
             tools.addWidget(button)
         tools.addStretch()
@@ -369,6 +382,10 @@ class XmlFilesPage(QWidget):
     def refresh(self) -> None:
         if not self.isVisible():
             return  # se lee al abrir la sección
+        if problem := why_not_ready(self.ctx):
+            if not self._loading:
+                self._forget(problem)
+            return
         years = logic.coverage_years(self.ctx.workspace.cfdi_folder, self.ctx.rfc, date.today()) if self.ctx.rfc else [date.today().year]
         if years != [self.year.itemData(index) for index in range(self.year.count())]:
             chosen = self.year.currentData()
@@ -404,6 +421,9 @@ class XmlFilesPage(QWidget):
             return
         if self._loading:
             return  # al terminar se revisa si cambió lo elegido
+        if problem := why_not_ready(self.ctx):
+            self._forget(problem)
+            return
         if key == self._loaded and not force:
             return
         if key != self._loaded:
@@ -428,7 +448,11 @@ class XmlFilesPage(QWidget):
         def done(review: Review) -> None:
             if not finish():
                 return
+            if self.ctx.profile.restricted:  # en los equipos de pólizas no se ven los sueldos
+                review.rows = [row for row in review.rows if row.xml.kind != PAYROLL]
             self.review, self._loaded = review, key
+            if review.moved:
+                self.ctx.notice.emit(f"Se apartaron {review.moved}. Están en la carpeta Apartados, no se borró nada.", "warn")
             seconds = time.monotonic() - started
             verb = "validados" if key[1] == RECEIVED else "leídos"
             self._say(f"{len(review.rows):,} XML de {key[2]} {verb} en {seconds:.0f} s.", theme.GREEN)
@@ -440,7 +464,7 @@ class XmlFilesPage(QWidget):
             if finish():
                 self._say(f"No se pudieron leer: {message}", theme.RED)
 
-        run_in_background(lambda: xml_service.review(workspace, *key, progress=report), done, failed)
+        run_in_background(lambda: xml_service.review(workspace, *key, progress=report, tidy=True), done, failed)
 
     def _forget(self, text: str) -> None:
         self.review, self._loaded = None, None
@@ -509,8 +533,8 @@ class XmlFilesPage(QWidget):
             self.shown.sort(key=lambda row: xml_rules.LEVELS.index(row.state))  # primero lo que hay que corregir
         if self.review:
             self.summary.setText(self._summary(rows))
-            notes = [*self.review.notes, *([f"{self.review.copies:,} archivos repetidos no se cuentan."] if self.review.copies else [])]
-            self.sources.setText(" ".join(notes))
+            notes = [*self.review.notes, *([f"Archivos repetidos: {self.review.copies:,}, no se cuentan."] if self.review.copies else [])]
+            self.sources.setText("<br>".join(_labelled(note) for note in notes))
         else:
             self.summary.setText("")
             self.sources.setText("")
@@ -604,7 +628,7 @@ class XmlFilesPage(QWidget):
     def _change(self, action, text: str) -> None:
         if not self.review:
             return
-        accepted = xml_service.accepted(self.review.rfc)
+        accepted = xml_service.accepted(self.ctx.workspace, self.review.rfc)
         try:
             action(accepted)
         except OSError as error:
