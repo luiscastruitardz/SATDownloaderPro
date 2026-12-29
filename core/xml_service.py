@@ -17,18 +17,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths
-
+from core import consultation
 from core.workspace import Workspace
 from reports import bank_book, xml_review
 
 
-def documents() -> Path:
-    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
-
-
-def accepted(rfc: str) -> xml_review.Accepted:
-    return xml_review.Accepted(documents() / "SATDownloaderPro" / "Validación" / rfc)
+def accepted(workspace: Workspace, rfc: str) -> xml_review.Accepted:
+    return xml_review.Accepted(consultation.saved(workspace, consultation.documents() / "SATDownloaderPro" / "Validación" / rfc))
 
 
 def cache(workspace: Workspace) -> xml_review.Cache:
@@ -41,10 +36,10 @@ def review(
     """Los XML de la empresa en el año, con su estatus. Puede tardar: no llamar desde la ventana."""
 
     company = next((item.name for item in workspace.credentials().list() if item.rfc == rfc), "")
-    books = [bank_book.find(documents() / "EMPRESAS", company, one) for one in (year, year + 1)] if side == xml_review.RECEIVED else []
+    books = [bank_book.find(consultation.books(workspace), company, one) for one in (year, year + 1)] if side == xml_review.RECEIVED else []
     return xml_review.load(
-        workspace.cfdi_folder, rfc, side, year, cache(workspace), accepted(rfc), [path for path in dict.fromkeys(books) if path],
-        documents() / "SATDownloaderPro" / "Listas SAT", since=since, progress=progress,
+        workspace.cfdi_folder, rfc, side, year, cache(workspace), accepted(workspace, rfc), [path for path in dict.fromkeys(books) if path],
+        consultation.documents() / "SATDownloaderPro" / "Listas SAT", since=since, progress=progress,
     )
 
 

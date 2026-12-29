@@ -10,8 +10,9 @@ descarga y actualizar»**.
 - Menú: **Panel**, **Descarga masiva** (solo XML recibidos), **XML Descargados**, **Reportes**, **DIOT**, **IVA** e **Impuestos**.
 - En Reportes no salen Nóminas, XML faltantes ni Metadata a Excel, y en XML Descargados no salen los recibos de
   nómina. Esto los oculta en la app; el acceso a la carpeta `Emitidos` se controla en Windows.
-- El Excel de Bancos, lo aplicado en la DIOT, las declaraciones y lo autorizado se leen de los Documentos de cada
-  computadora: todavía no se comparten entre equipos.
+- Consultan la misma información que el administrador (ver «Compartir la información») y no la modifican: no pueden
+  marcar ni aplicar en la DIOT, generar su archivo, cargar declaraciones ni autorizar XML. Sus Excel se guardan en
+  los Documentos de su computadora.
 - Sin WebService, sin e.firma, sin descarga automática y sin Configuración.
 - Los XML se guardan en `\\GERENCIACIGSA\Recibidos\<RFC>\<AAAA-MM>\<uuid>.xml`, la
   misma carpeta que ya importa la app de pólizas.
@@ -38,8 +39,22 @@ equipo (solo RFC y nombre; nunca e.firma ni CIEC) y la carpeta `\\GERENCIACIGSA`
 3. Para actualizar la app, volver a ejecutar un instalador nuevo: se conserva la
    CIEC (los datos viven en `%LOCALAPPDATA%\SATDownloaderPro`).
 
+## Compartir la información
+
+1. En la app del administrador: **Configuración → Consulta de los equipos de pólizas → Activar**. Se crea la
+   carpeta `Consulta` dentro de la carpeta de XML y ahí se copian el Excel de Bancos, lo aplicado en la DIOT, las
+   declaraciones cargadas, lo autorizado y la metadata. En los recibos de nómina se quitan el empleado y el importe.
+2. Compartirla en Windows **solo de lectura** y solo para la cuenta de los equipos de pólizas (PowerShell como
+   administrador):
+
+       New-SmbShare -Name Consulta -Path 'C:\elcfdi\DescargaMasiva\Consulta' -ReadAccess 'polizasxml'
+
+La copia se actualiza cada minuto con la app del administrador abierta, y al terminar la descarga automática. Para
+ver lo nuevo, en pólizas se vuelve a cargar o calcular. No se comparten los auxiliares ni el visor de nóminas de
+Impuestos. Para dejar de compartir: quitar el recurso `Consulta` en Windows y borrar la carpeta.
+
 ## Requisitos
 
 - GERENCIACIGSA encendido y con las carpetas `Recibidos` y `Emitidos` compartidas.
-- Los reportes que usan metadata (XML faltantes, «Metadata vs XML» del Panel) solo
-  funcionan si también se comparten `RecibidosMetadata` y `EmitidosMetadata`.
+- No hace falta compartir `RecibidosMetadata` ni `EmitidosMetadata`: la segunda trae los sueldos. Los equipos de
+  pólizas usan la copia de `Consulta`.

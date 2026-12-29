@@ -64,7 +64,7 @@ class WindowTests(unittest.TestCase):
         self.gateway.rfc = RFC
 
         # Ni los Documentos del usuario ni las listas del SAT.
-        for patch in (mock.patch("core.xml_service.documents", return_value=root / "Documentos"),
+        for patch in (mock.patch("core.consultation.documents", return_value=root / "Documentos"),
                       mock.patch("reports.efos_69b.requests.get", side_effect=requests.ConnectionError)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -485,6 +485,30 @@ class WindowTests(unittest.TestCase):
             page.refresh()
             self._wait(lambda page=page: page.review is not None and page.review.side == "Emitidos")
             self.assertEqual(sorted(row.xml.kind for row in page.review.rows), kinds)
+
+    def test_sources_are_shown_one_by_one(self):
+        page = self._xml_page()
+        page.review.copies = 75
+        page._filter()
+        lines = page.sources.text().split("<br>")
+        self.assertIn("<b>Bancos:</b> sin Excel, no se revisan las reglas que necesitan la fecha de pago.", lines)
+        self.assertEqual(lines[-1], "<b>Archivos repetidos:</b> 75, no se cuentan.")
+        self.assertTrue(all(line.startswith("<b>") for line in lines), lines)
+
+    def test_settings_shares_for_consultation(self):
+        from ui.pages.settings import SettingsPage
+
+        ctx = self._context()
+        page = SettingsPage(ctx, None)
+        self.addCleanup(page.deleteLater)
+        page.refresh()
+        self.assertEqual(page.share_button.text(), "Activar")
+        self.assertIn("Sin activar", page.share_status.text())
+        page.share_button.click()
+        self._wait(lambda: ctx.published_at is not None)
+        self.assertTrue((ctx.workspace.cfdi_folder / "Consulta").is_dir())
+        self.assertIn("Actualizada el", page.share_status.text())
+        self.assertEqual(page.share_button.text(), "Actualizar ahora")
 
     def test_new_files_are_validated_and_announced(self):
         from tests.test_xml_review import U, invoice

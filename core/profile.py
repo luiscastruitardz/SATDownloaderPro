@@ -17,6 +17,8 @@ Descripción:
     - Panel, Descarga masiva (XML recibidos), XML Descargados, Reportes, DIOT,
       IVA e Impuestos. Sin los sueldos del personal: ni el reporte de
       nóminas ni los recibos en XML Descargados.
+    - Consulta el Excel de Bancos, la DIOT aplicada, las declaraciones y lo
+      autorizado por el administrador, sin modificarlos (core/consultation.py).
     - La carpeta de descargas es la indicada (la compartida en la red).
     - Las empresas se dan de alta sin e.firma; solo se guarda su CIEC.
 ===============================================================================

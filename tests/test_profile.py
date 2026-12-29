@@ -137,6 +137,13 @@ class NetworkFolderTests(unittest.TestCase):
                                    page["IVA"].check.status, page["Impuestos"].status):
                         self.assertIn("bloqueada", status.text())
 
+                    # Solo consultan: nada de marcar, aplicar, cargar ni autorizar.
+                    diot, xml, vat = page["DIOT"], page["XML Descargados"], page["IVA"]
+                    for widget in (diot.yes, diot.no, diot.note, diot.apply, diot.generate, xml.accept_rows, xml.undo,
+                                   vat.check.pick_return, page["Impuestos"].pick_return, page["Impuestos"].clear_return):
+                        self.assertTrue(widget.isHidden())
+                    self.assertFalse(any(widget.isHidden() for widget in (diot.load, diot.export, diot.compare, xml.export, vat.check.run)))
+
                     # Sin sueldos del personal ni reportes de metadata.
                     reports = page["Reportes"]
                     self.assertEqual([card.isHidden() for card in (reports.payroll, reports.missing, reports.metadata)], [True] * 3)

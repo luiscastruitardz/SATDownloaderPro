@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import xml_service
+from core import consultation
 from core.network_folder import why_not_ready
 from reports import bank_book, diot, diot_visor, xml_review
 from ui import theme
@@ -84,9 +85,10 @@ def diot_folder(rfc: str) -> Path:
 def bank_file(ctx, month: str) -> str:
     """El Excel de Bancos de la empresa para ese mes, o vacío si no está en su carpeta."""
 
-    documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    if why_not_ready(ctx):
+        return ""
     company = next((item.name for item in ctx.companies() if item.rfc == ctx.rfc), "")
-    found = bank_book.find(Path(documents or Path.home()) / "EMPRESAS", company, int(month[:4]))
+    found = bank_book.find(consultation.books(ctx.workspace), company, int(month[:4]))
     return str(found) if found else ""
 
 
@@ -326,8 +328,10 @@ class DiotPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(36, 30, 36, 30)
         layout.setSpacing(22)
+        self.only_reads = consultation.only_reads(ctx)
         layout.addWidget(PageHeader(
             "DIOT",
+            "Consulte qué facturas recibidas entran en el mes, según lo que aplicó el administrador." if self.only_reads else
             "Valide qué facturas recibidas entran en el mes, aplique y genere el archivo de la carga "
             "batch. Se guarda en Documentos\\SATDownloaderPro\\DIOT.",
         ))
@@ -363,6 +367,7 @@ class DiotPage(QWidget):
     def _work_card(self) -> Card:
         card = Card(
             "Facturas del mes",
+            "Solo consulta: lo que diga «Por validar» todavía no lo decide el administrador." if self.only_reads else
             "Las filas «Por validar» necesitan su decisión: seleccione una o varias, escriba el "
             "antecedente si quiere y presione «Sí entra» o «No entra». Después, «Aplicar».",
         )
@@ -437,6 +442,11 @@ class DiotPage(QWidget):
         for button in (self.open_folder, self.export, self.apply, self.compare, self.generate):
             actions.addWidget(button)
         card.body.addLayout(actions)
+        if self.only_reads:
+            for widget in (self.yes, self.no, self.select_all, self.note, self.apply, self.generate):
+                widget.hide()
+            tools.addStretch()
+            self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return card
 
     def _follow_card(self) -> Card:
@@ -523,7 +533,7 @@ class DiotPage(QWidget):
         self.load.setEnabled(False)
         self.progress.show()
         self._say("Leyendo XML" + (" y pagos…" if payments_file else "…"), theme.MUTED)
-        folder = diot_folder(rfc)
+        folder = consultation.saved(self.ctx, diot_folder(rfc))
 
         def done(sheet: diot.Worksheet) -> None:
             self._loading = ""
@@ -601,7 +611,7 @@ class DiotPage(QWidget):
             self.table.setItem(row, VALUE, _item(money(entry.value), True))
             self.table.setItem(row, VAT, _item(money(entry.vat), True))
             note = QTableWidgetItem(entry.note)
-            note.setToolTip("Doble clic para escribir el antecedente.")
+            note.setToolTip(entry.note if self.only_reads else "Doble clic para escribir el antecedente.")
             self.table.setItem(row, NOTE, note)
         self.table.blockSignals(False)
         self._show_summary()
@@ -791,6 +801,9 @@ class DiotPage(QWidget):
             )
             self._say(problem, theme.AMBER)
             QMessageBox.warning(self, "Visor", problem)
+            return
+        if self.only_reads:
+            self._say(problem or "El Excel de Bancos no trae las tablas del visor de ese mes.", theme.AMBER)
             return
         self._say(problem or "No se encontraron las tablas del visor: elija el Excel que las tiene.", theme.AMBER)
         current = self._file_path()

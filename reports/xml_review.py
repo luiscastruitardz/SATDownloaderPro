@@ -43,7 +43,7 @@ from openpyxl import Workbook
 
 from reports import bank_book, diot, duplicates, efos_69b, xml_rules
 from reports.diot import MONEY, ZERO
-from reports.missing_xml import saved_metadata
+from reports.missing_xml import metadata_folder, saved_metadata
 from reports.xml_rules import FIX, NOTE, REVIEW, Issue, Xml
 
 OK, ACCEPTED, CANCELLED, UNCHECKED = "OK", "OK (aceptada)", "Cancelado", "Sin validar"
@@ -140,7 +140,7 @@ class Review:
     copies: int = 0
     """Archivos con un folio fiscal que ya estaba."""
     notes: list[str] = field(default_factory=list)
-    """Qué fuentes se usaron y cuáles faltaron."""
+    """Qué fuentes se usaron y cuáles faltaron: «Bancos: …», «Lista 69-B: …»."""
 
     @property
     def months(self) -> list[str]:
@@ -352,8 +352,8 @@ def sat_lists(folder: Path, today: date) -> tuple[list[efos_69b.SatList], list[s
     try:
         lists, notes = efos_69b.load_lists(Path(folder), download=not recent)
     except (ValueError, OSError, requests.RequestException) as error:
-        return [], [f"No se revisó la lista 69-B: {error}"]
-    return lists, [*notes, *(f"Lista 69-B del SAT al {item.updated}." for item in lists if item.article == "69-B" and item.updated)]
+        return [], [f"Lista 69-B: no se revisó. {error}"]
+    return lists, [*(f"Lista 69-B: {note}" for note in notes), *(f"Lista 69-B: del SAT al {item.updated}." for item in lists if item.article == "69-B" and item.updated)]
 
 
 def _book(cache: Cache, files: list[Path], notes: list[str]) -> tuple[dict[str, diot.PaidRow], list[duplicates.Transfer] | None, dict]:
@@ -366,14 +366,14 @@ def _book(cache: Cache, files: list[Path], notes: list[str]) -> tuple[dict[str, 
             for folio, options in cache.file("pagos", path, bank_book.read_payments).items():
                 payments.setdefault(folio, []).extend(options)
         except (OSError, ValueError, KeyError) as error:
-            notes.append(f"No se pudo leer {path.name}: {error}")
+            notes.append(f"Bancos: no se pudo leer {path.name}. {error}")
             continue
         control.update(rows or {})
         if moves:
             bank = [*(bank or []), *moves]
-        notes.append(f"Pagos de {path.name}, guardado el {datetime.fromtimestamp(path.stat().st_mtime):%d/%m/%Y %H:%M}.")
+        notes.append(f"Bancos: {path.name}, guardado el {datetime.fromtimestamp(path.stat().st_mtime):%d/%m/%Y %H:%M}.")
     if not files:
-        notes.append("Sin Excel de Bancos: no se revisan las reglas que necesitan la fecha de pago.")
+        notes.append("Bancos: sin Excel, no se revisan las reglas que necesitan la fecha de pago.")
     return control, bank, payments
 
 
@@ -421,9 +421,9 @@ def load(
     with _TURN:  # dos lecturas a la vez harían el trabajo dos veces
         files = read_folder(base / side / rfc, rfc, {year - 1, year, year + 1} if received else {year}, cache, not received, progress)
         progress("Validando…" if received else "Preparando la lista…")
-        used, metadata = saved_metadata(base / f"{side}Metadata" / rfc)
+        used, metadata = saved_metadata(metadata_folder(base, side, rfc))
         if not used:
-            result.notes.append("Sin metadata: no se sabe qué facturas están canceladas.")
+            result.notes.append("Cancelados: sin metadata, no se sabe qué facturas están canceladas.")
         control, bank, payments = _book(cache, [Path(item) for item in bank_files], result.notes) if received else ({}, None, {})
 
     cancelled = {uuid: diot._date(str(row.get("FechaCancelacion") or "")) for uuid, row in metadata.items() if str(row.get("Estatus", "")).strip() == "0"}

@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import xml_service
+from core import consultation, xml_service
 from core.network_folder import why_not_ready
 from reports import xml_review, xml_rules
 from reports.tax_sources import plain
@@ -193,6 +193,13 @@ class AcceptDialog(QDialog):
         layout.addWidget(buttons)
 
 
+def _labelled(note: str) -> str:
+    """«Bancos: …» con el nombre del dato en negritas."""
+
+    name, _, text = note.partition(": ")
+    return f"<b>{escape(name)}:</b> {escape(text)}"
+
+
 class XmlFilesPage(QWidget):
     def __init__(self, ctx, window) -> None:
         super().__init__()
@@ -327,6 +334,8 @@ class XmlFilesPage(QWidget):
         self.accept_rows.clicked.connect(self._accept)
         self.undo.clicked.connect(self._undo)
         self.open_file.clicked.connect(self._open_file)
+        for button in (self.accept_rows, self.undo):
+            button.setVisible(not consultation.only_reads(self.ctx))  # solo el administrador autoriza
         for button in (self.accept_rows, self.undo, self.open_file):
             tools.addWidget(button)
         tools.addStretch()
@@ -522,8 +531,8 @@ class XmlFilesPage(QWidget):
             self.shown.sort(key=lambda row: xml_rules.LEVELS.index(row.state))  # primero lo que hay que corregir
         if self.review:
             self.summary.setText(self._summary(rows))
-            notes = [*self.review.notes, *([f"{self.review.copies:,} archivos repetidos no se cuentan."] if self.review.copies else [])]
-            self.sources.setText(" ".join(notes))
+            notes = [*self.review.notes, *([f"Archivos repetidos: {self.review.copies:,}, no se cuentan."] if self.review.copies else [])]
+            self.sources.setText("<br>".join(_labelled(note) for note in notes))
         else:
             self.summary.setText("")
             self.sources.setText("")
@@ -617,7 +626,7 @@ class XmlFilesPage(QWidget):
     def _change(self, action, text: str) -> None:
         if not self.review:
             return
-        accepted = xml_service.accepted(self.review.rfc)
+        accepted = xml_service.accepted(self.ctx.workspace, self.review.rfc)
         try:
             action(accepted)
         except OSError as error:

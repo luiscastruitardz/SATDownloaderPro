@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import xml_service
+from core import consultation, xml_service
 from core.network_folder import why_not_ready
 from reports import vat_preview
 from ui import theme
@@ -81,12 +81,13 @@ class _Cell(QTableWidgetItem):
 class _Mark(_Cell):
     """Casilla para marcar una factura."""
 
-    def __init__(self, uuid: str, marked: bool) -> None:
+    def __init__(self, uuid: str, marked: bool, only_reads: bool = False) -> None:
         super().__init__("")
         self.setData(Qt.ItemDataRole.UserRole, uuid)
-        self.setFlags(self.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        if not only_reads:
+            self.setFlags(self.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         self.setCheckState(Qt.CheckState.Checked if marked else Qt.CheckState.Unchecked)
-        self.setToolTip("Marque lo que espera cobrar o pagar antes del cierre")
+        self.setToolTip("Lo que se espera cobrar o pagar antes del cierre" if only_reads else "Marque lo que espera cobrar o pagar antes del cierre")
 
     def __lt__(self, other) -> bool:
         return self.checkState().value > other.checkState().value
@@ -202,7 +203,7 @@ class VatPreviewPanel(QWidget):
                 self._say("Cambió la empresa o la fecha: presione «Calcular».", theme.AMBER)
                 return
             self.result = value
-            self.marked = vat_preview.load_marks(taxes_folder(rfc), f"{until:%Y-%m}")
+            self.marked = vat_preview.load_marks(consultation.saved(self.ctx, taxes_folder(rfc)), f"{until:%Y-%m}")
             self._say("Listo.", theme.GREEN)
             self._show()
 
@@ -296,8 +297,9 @@ class VatPreviewPanel(QWidget):
 
         def mark(table: QTableWidget) -> None:
             for index, one in enumerate(invoices):
-                table.setItem(index, 0, _Mark(one.uuid, one.uuid in self.marked))
-            table.itemChanged.connect(self._marked)
+                table.setItem(index, 0, _Mark(one.uuid, one.uuid in self.marked, consultation.only_reads(self.ctx)))
+            if not consultation.only_reads(self.ctx):
+                table.itemChanged.connect(self._marked)
 
         page = self._grid(("", "Fecha", party, "Factura", "Método", "Total", "Pendiente", "IVA"), (40, 100, 400, 140, 80, 130, 130, 120), rows, mark)
         self.tabs.addTab(page, f"{title} ({len(rows)})")

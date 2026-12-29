@@ -43,15 +43,22 @@ def find(root: Path, company: str, year: int) -> Path | None:
     debe ser exacto: así no se toman los respaldos ni las copias.
     """
 
+    found = books(root, company)
+    return found[min(found, key=lambda item: (abs(item - year), -item))] if found else None
+
+
+def books(root: Path, company: str) -> dict[int, Path]:
+    """Los archivos de la empresa por año."""
+
     place = folder(root, company)
     if place is None:
-        return None
-    books = {}
+        return {}
+    found = {}
     for path in place.glob("BANCOS *.xlsx"):
         match = re.fullmatch(rf"bancos (20\d\d) {re.escape(plain(place.parent.name))}", plain(path.stem))
         if match:
-            books[int(match[1])] = path
-    return books[min(books, key=lambda item: (abs(item - year), -item))] if books else None
+            found[int(match[1])] = path
+    return found
 
 
 def read_payments(path: Path | str) -> dict[str, list[list[tuple[date, Decimal]]]]:

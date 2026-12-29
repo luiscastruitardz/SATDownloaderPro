@@ -28,6 +28,8 @@ from openpyxl.styles import Font, PatternFill
 from reports.metadata_excel import HEADER_ALIASES, read_metadata
 
 DIRECTIONS = ("Recibidos", "Emitidos")
+SHARED = "Consulta"
+"""Carpeta con la información del administrador para los equipos de pólizas (core/consultation.py)."""
 
 _UUID_NAME = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 _UUID_ATTR = re.compile(rb'UUID\s*=\s*["\']([0-9A-Fa-f-]{36})["\']')
@@ -105,6 +107,13 @@ def downloaded_xml(folder: Path) -> dict[str, Path]:
     return found
 
 
+def metadata_folder(base: Path, direction: str, rfc: str) -> Path:
+    """La metadata de la empresa; los equipos de pólizas solo tienen la copia de Consulta."""
+
+    own = base / f"{direction}Metadata" / rfc
+    return own if own.is_dir() else base / SHARED / f"{direction}Metadata" / rfc
+
+
 def saved_metadata(folder: Path) -> tuple[int, dict[str, dict]]:
     """Todas las metadatas guardadas, sin repetir folios (la más reciente manda)."""
 
@@ -130,7 +139,7 @@ def saved_metadata(folder: Path) -> tuple[int, dict[str, dict]]:
 
 def check_side(base: Path, rfc: str, direction: str, start: date, end: date) -> SideResult:
     result = SideResult(direction)
-    result.metadata_files, metadata = saved_metadata(base / f"{direction}Metadata" / rfc)
+    result.metadata_files, metadata = saved_metadata(metadata_folder(base, direction, rfc))
     in_period = {
         uuid: row for uuid, row in metadata.items()
         if (day := _day(row.get("FechaEmision", ""))) and start <= day <= end
@@ -181,7 +190,7 @@ def month_checks(base: Path | str, rfc: str, months: list[str]) -> dict[tuple[st
     wanted = set(months)
     checks: dict[tuple[str, str], MonthCheck] = {}
     for direction in DIRECTIONS:
-        _, metadata = saved_metadata(base / f"{direction}Metadata" / rfc)
+        _, metadata = saved_metadata(metadata_folder(base, direction, rfc))
         downloaded = None
         for uuid, row in metadata.items():
             month = str(row.get("FechaEmision", ""))[:7]

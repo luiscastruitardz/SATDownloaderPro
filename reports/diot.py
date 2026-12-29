@@ -46,7 +46,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from reports.missing_xml import saved_metadata
+from reports.missing_xml import metadata_folder, saved_metadata
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -847,7 +847,7 @@ def prepare(base: Path | str, rfc: str, month: str, payments_file: Path | str | 
 
     base, rfc = Path(base), rfc.upper()
     cfdis, xml_count = collect(base / "Recibidos" / rfc, rfc)
-    _, metadata = saved_metadata(base / "RecibidosMetadata" / rfc)
+    _, metadata = saved_metadata(metadata_folder(base, "Recibidos", rfc))
     statuses = {uuid: str(row.get("Estatus", "")).strip() for uuid, row in metadata.items()}
     cedula = control = None
     if payments_file:

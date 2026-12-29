@@ -35,7 +35,7 @@ from openpyxl import Workbook
 
 from reports import diot
 from reports.diot import ZERO, Cfdi, PaidRow
-from reports.missing_xml import saved_metadata
+from reports.missing_xml import metadata_folder, saved_metadata
 from reports.tax_sources import _day, _sheets, amount, plain
 
 MAX_DAYS = 180
@@ -409,7 +409,7 @@ def check(base: Path | str, rfc: str, start: date, end: date, payments_file: Pat
 
     base, rfc = Path(base), rfc.upper()
     cfdis, count = diot.collect(base / "Recibidos" / rfc, rfc)
-    _, metadata = saved_metadata(base / "RecibidosMetadata" / rfc)
+    _, metadata = saved_metadata(metadata_folder(base, "Recibidos", rfc))
     statuses = {uuid: str(row.get("Estatus", "")).strip() for uuid, row in metadata.items()}
     control = bank = None
     result = Result(rfc, xml_count=count)
